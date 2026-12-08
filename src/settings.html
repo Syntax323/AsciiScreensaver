@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; media-src file: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>ASCII Saver</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<header>
+  <pre class="logo">▄▀█ █▀ █▀▀ █ █   █▀ ▄▀█ █ █ █▀▀ █▀█
+█▀█ ▄█ █▄▄ █ █   ▄█ █▀█ ▀▄▀ ██▄ █▀▄</pre>
+  <div class="headRight">
+    <div class="status" id="status"></div>
+    <button id="togglePreview" class="ghost">Hide preview</button>
+  </div>
+</header>
+
+<main>
+  <section class="controls">
+    <h2>// mode</h2>
+    <div class="modes" id="modes"></div>
+
+    <div id="videoBox" class="box">
+      <h2>// videos</h2>
+      <div class="drop" id="drop">Drop video files here or <button id="addVideo">browse…</button></div>
+      <ul class="videos" id="videos"></ul>
+      <p class="hint">Each video is pre-converted once when you add it (scaled down to character size), so playback is light.</p>
+      <div class="row">
+        <label>Fit</label>
+        <div class="seg" data-key="videoFit">
+          <button data-val="cover">Fill screen</button><button data-val="contain">Show whole video</button>
+        </div>
+      </div>
+      <div class="row">
+        <label>Contrast <span id="contrastVal"></span></label>
+        <input type="range" id="contrast" min="0.6" max="2.5" step="0.05">
+      </div>
+    </div>
+
+    <div id="shuffleBox" class="box row">
+      <label>Switch every <span id="shuffleVal"></span> min</label>
+      <input type="range" id="shuffleMinutes" min="1" max="15" step="1">
+    </div>
+
+    <h2 id="lookTitle">// look</h2>
+    <p class="hint hidden" id="shuffleLookNote">Shuffle uses each mode's own look. Pick a mode to change its look.</p>
+    <div id="lookBox">
+    <div class="row">
+      <label>Color</label>
+      <div class="seg" data-key="colorMode">
+        <button data-val="color">Color</button><button data-val="bw">Black &amp; white</button><button data-val="green">Green</button><button data-val="amber">Amber</button>
+      </div>
+    </div>
+    <div class="row">
+      <label>Characters</label>
+      <div class="seg" data-key="charset">
+        <button data-val="classic">Classic</button><button data-val="detailed">Detailed</button><button data-val="blocks">Blocks</button><button data-val="binary">Binary</button>
+      </div>
+    </div>
+    <div class="row">
+      <label>Frame rate</label>
+      <div class="seg" data-key="fps">
+        <button data-val="15">15</button><button data-val="30">30</button><button data-val="60">60</button>
+      </div>
+    </div>
+    <div class="row">
+      <label>Character size <span id="fontVal"></span>px</label>
+      <input type="range" id="fontSize" min="6" max="32" step="1">
+    </div>
+    </div>
+
+    <h2>// performance</h2>
+    <div class="row">
+      <label>Animate</label>
+      <div class="seg" data-key="animateMonitors">
+        <button data-val="all">All monitors</button><button data-val="primary">Main monitor only</button>
+      </div>
+    </div>
+    <div class="row">
+      <label>Resolution</label>
+      <div class="seg" data-key="renderScale">
+        <button data-val="1">Full</button><button data-val="0.5">Half (chunky)</button>
+      </div>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="lowLatencyCanvas"> Low-overhead display mode (experimental)</label>
+    </div>
+    <p class="hint">With "Main monitor only", the other screens stay black (still showing the now-playing widget). Low-overhead mode applies the next time the screensaver starts.</p>
+
+    <h2>// timing</h2>
+    <div class="row">
+      <label><input type="checkbox" id="enabled"> Start after</label>
+      <span><input type="number" id="timeoutMinutes" min="1" max="240"> minutes idle</span>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="skipFullscreen"> Don't start over fullscreen videos or games</label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="hideWindows"> Hide open windows while it runs</label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="showNowPlaying"> Show what's playing (bottom-left, left monitor)</label>
+    </div>
+    <div class="row">
+      <label>Fade in</label>
+      <div class="seg" data-key="fadeSeconds">
+        <button data-val="0">Off</button><button data-val="1.5">1.5 s</button><button data-val="3">3 s</button>
+      </div>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="openAtLogin"> Run when Windows starts</label>
+    </div>
+    <button class="primary" id="test">▶ Test fullscreen now</button>
+    <p class="hint">Move the mouse or press any key to exit. Closing this window keeps ASCII Saver running in the system tray.</p>
+  </section>
+
+  <section class="preview">
+    <canvas id="preview"></canvas>
+    <div class="previewLabel" id="previewLabel"></div>
+  </section>
+</main>
+<script src="engine.js"></script>
+<script src="settings.js"></script>
+</body></html>

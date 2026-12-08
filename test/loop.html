@@ -1,0 +1,18 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}canvas{display:block;width:100vw;height:100vh}</style></head>
+<body><canvas id="c"></canvas><script src="../src/engine.js"></script><script>
+// Loop test: counts frames drawn without the video (the black frame) after playback has begun.
+window.runLoopTest = (url, ms) => new Promise((resolve) => {
+  const saver = new AsciiSaver(document.getElementById('c'), { mode: 'video', videoUrl: url, colorMode: 'color', charset: 'classic', fontSize: 14, contrast: 1.2, videoFit: 'cover', fps: 60 });
+  const orig = saver.r.draw.bind(saver.r);
+  let started = false, black = 0, total = 0, loops = 0, lastT = 0;
+  saver.r.draw = (o) => {
+    if (o.source) started = true;
+    if (started) { total++; if (!o.source) black++; }
+    const v = saver.scene.video;
+    if (v) { if (v.currentTime < lastT - 0.3) loops++; lastT = v.currentTime; }
+    return orig(o);
+  };
+  saver.start();
+  setTimeout(() => resolve({ black, total, loops }), ms);
+});
+</script></body></html>

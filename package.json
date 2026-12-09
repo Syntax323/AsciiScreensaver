@@ -1,6 +1,6 @@
 {
   "name": "ascii-saver",
-  "version": "1.11.3",
+  "version": "1.12.2",
   "description": "ASCII screensaver: videos and procedural effects",
   "main": "main.js",
   "scripts": {

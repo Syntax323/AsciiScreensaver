@@ -35,6 +35,8 @@ const DEFAULTS = {
   hdrGamma: 1,           // box load-in on HDR monitors: snapshot contrast (gamma) ...
   hdrGain: 1,            // ... and brightness, to match what the HDR desktop looked like
   startTransition: 'cut', // after a start animation: 'cut' | 'fade' | 'boxes'
+  videoSpeed: 1,         // playback speed of the video ...
+  startSpeed: 1,         // ... and of the start animation (0.25 - 3)
   skipFullscreen: true,  // don't start while a fullscreen app/video/game is up
   showNowPlaying: true,  // album art + title widget while music plays
   animateMonitors: 'all', // 'all' | 'primary' (other monitors stay black)
@@ -49,7 +51,7 @@ const DEFAULTS = {
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 
 // Look settings are kept per video and per mode (see profiles above).
-const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps', 'intro', 'introVideo', 'rippleSpeed', 'startTransition'];
+const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps', 'intro', 'introVideo', 'rippleSpeed', 'startTransition', 'videoSpeed', 'startSpeed'];
 function profileKey(s) {
   return s.mode === 'video' ? (s.activeVideo ? 'video:' + s.activeVideo : 'mode:mystify') : 'mode:' + s.mode;
 }
@@ -97,6 +99,10 @@ function loadSettings() {
   let raw = {};
   try { raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch {}
   settings = { ...DEFAULTS, ...raw };
+  const noTint = (o) => { if (o && (o.colorMode === 'green' || o.colorMode === 'amber')) o.colorMode = 'color'; };
+  noTint(settings);
+  for (const p of Object.values(settings.profiles || {})) noTint(p);
+  if (!settings.enabled && settings.timeoutMinutes > 0) { settings.lastTimeout = settings.timeoutMinutes; settings.timeoutMinutes = 0; }   // "off" is now just 0 minutes
   // the old "Fade in" timer becomes Load-in None / speed
   if ('fadeSeconds' in raw) {
     if (Number(raw.fadeSeconds) === 0 && settings.loadIn === 'fade') settings.loadIn = 'none';
@@ -177,7 +183,8 @@ function ensureHelper() {
       const dest = path.join(userDir(), 'winhelper.ps1');
       fs.mkdirSync(userDir(), { recursive: true });
       if (!fs.existsSync(dest) || fs.readFileSync(dest, 'utf8') !== '﻿' + script) fs.writeFileSync(dest, '﻿' + script, 'utf8');
-      helper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', dest], { windowsHide: true });
+      helper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', dest],
+        { windowsHide: true, env: { ...process.env, ASCII_SAVER_PID: String(process.pid) } });   // our own windows never count as fullscreen
     }
   } catch { helper = null; return null; }
   helperBuf = '';
@@ -226,10 +233,24 @@ function stopHelper() {
 }
 
 // SHQueryUserNotificationState: 2 = fullscreen app/video, 3 = Direct3D fullscreen game, 4 = presentation mode
+let lastHoldNote = '', holdNotes = [];
 async function fullscreenActive() {
   const r = await askHelper('state');
-  return !!(r && [2, 3, 4].includes(r.quns));
+  if (!r) return false;
+  const full = Array.isArray(r.fullscreen) ? r.fullscreen : r.fullscreen ? [r.fullscreen] : [];
+  const busy = [2, 3, 4].includes(r.quns) || full.length > 0;
+  if (busy) {   // say why in the log (once per thing holding it off)
+    const why = full.length ? full.map(f => `${f.process || '?'} "${f.title || f.class || ''}"`).join(', ') : `Windows reports a fullscreen/presentation app (state ${r.quns})`;
+    if (why !== lastHoldNote) {
+      lastHoldNote = why;
+      const note = `${new Date().toISOString()} held off: ${why}`;
+      holdNotes.push(note);
+      try { appendLog(note); } catch {}
+    }
+  } else lastHoldNote = '';
+  return busy;
 }
+function appendLog(line) { fs.appendFileSync(path.join(userDir(), 'display-log.txt'), line + '\n'); }
 
 // ------------------------------------------------------------------ now playing
 let mediaTimer = null, mediaArt = { key: null, art: null };
@@ -476,6 +497,7 @@ function logPlacement() {
   placementLogged = true;
   try {
     const lines = [`ASCII Saver ${app.getVersion()} - ${new Date().toISOString()}`];
+    if (holdNotes.length) { lines.push('before starting:', ...holdNotes.slice(-5).map(n => '  ' + n)); holdNotes = []; }
     for (const w of saverWins) {
       if (w.isDestroyed()) continue;
       const i = w.displayInfo, g = w.getBounds();
@@ -665,8 +687,12 @@ function buildTrayMenu() {
     { label: 'Start screensaver now', click: () => setTimeout(showSaver, 400) },
     { label: 'Settings…', click: openSettings },
     { type: 'separator' },
-    { label: `Start after ${settings.timeoutMinutes} min idle`, type: 'checkbox', checked: settings.enabled,
-      click: (m) => { settings.enabled = m.checked; saveSettings(); broadcast(); } },
+    { label: settings.enabled ? `Start after ${settings.timeoutMinutes} min idle` : 'Start when idle (off)', type: 'checkbox', checked: settings.enabled,
+      click: (m) => {
+        settings.enabled = m.checked;
+        settings.timeoutMinutes = m.checked ? (settings.lastTimeout || DEFAULTS.timeoutMinutes) : 0;
+        saveSettings(); broadcast();
+      } },
     { type: 'separator' },
     { label: 'Quit ASCII Saver', click: () => { app.isQuitting = true; app.quit(); } },
   ]));
@@ -686,11 +712,16 @@ ipcMain.handle('set-settings', (_e, patch) => {
   if (key !== prevKey && !settings.profiles[key] && key !== 'mode:shuffle') settings.profiles[key] = { ...prevLook };
   const lookPatch = {};
   for (const k of LOOK_KEYS) if (k in patch) lookPatch[k] = patch[k];
+  if ('fps' in lookPatch) lookPatch.fps = Math.max(10, Math.min(60, Math.round(Number(lookPatch.fps) || 30)));
   if (Object.keys(lookPatch).length && key !== 'mode:shuffle') {
     if ('fontSize' in lookPatch) lookPatch.fontSize = Math.max(6, Math.min(40, Number(lookPatch.fontSize) || DEFAULTS.fontSize));
     settings.profiles[key] = { ...effectiveLook(key), ...lookPatch };
   }
-  settings.timeoutMinutes = Math.max(1, Math.min(240, Number(settings.timeoutMinutes) || DEFAULTS.timeoutMinutes));
+  settings.timeoutMinutes = Math.max(0, Math.min(240, Math.round(Number(settings.timeoutMinutes) || 0)));
+  if ('timeoutMinutes' in patch) {
+    settings.enabled = settings.timeoutMinutes > 0;
+    if (settings.timeoutMinutes > 0) settings.lastTimeout = settings.timeoutMinutes;
+  }
   if ('openAtLogin' in patch && process.platform === 'win32') {
     app.setLoginItemSettings({ openAtLogin: !!settings.openAtLogin, args: ['--hidden'] });
   }

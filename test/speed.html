@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}canvas{display:block;width:100vw;height:100vh}</style></head>
+<body><canvas id="c"></canvas><script src="../src/engine.js"></script><script>
+// Playback speed: how far the video advances and how many frames get drawn, per second.
+window.measure = (url, speed) => new Promise((done) => {
+  const saver = new AsciiSaver(document.getElementById('c'), { mode: 'video', videoUrl: url, activeVideo: 'v', colorMode: 'color',
+    charset: 'classic', fontSize: 14, contrast: 1.2, videoFit: 'cover', fps: 30, intro: 'off', videoSpeed: speed });
+  let draws = 0;
+  saver.afterFrame = (drew) => { if (drew) draws++; };
+  saver.start();
+  setTimeout(() => {
+    const v = saver.scene.video, t0 = v.currentTime; draws = 0;
+    setTimeout(() => done({ speed, playbackRate: v.playbackRate, videoSecondsPerSecond: +((v.currentTime - t0) / 4).toFixed(2), drawsPerSecond: +(draws / 4).toFixed(1) }), 4000);
+  }, 2000);
+});
+</script></body></html>

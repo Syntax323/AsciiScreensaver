@@ -1,6 +1,6 @@
 # ASCII Saver - Windows helper.
 # Long-running: reads one command per line on stdin, answers with one JSON line on stdout.
-#   "state <id>"  -> { id, type:'state', quns }   (SHQueryUserNotificationState: 2 busy/fullscreen,
+#   "state <id>"  -> { id, type:'state', quns, fullscreen: [{ process, class, title }] }   (SHQueryUserNotificationState: 2 busy/fullscreen,
 #                                                  3 Direct3D fullscreen, 4 presentation mode)
 #   "media <id>"  -> { id, type:'media', playing, kind, title, artist, album, key, art }
 #   "unlayer <id> <hwnd>" -> { id, type:'unlayer', wasLayered, layered }  (clears WS_EX_LAYERED)
@@ -26,6 +26,69 @@ public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
 public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 [DllImport("user32.dll")]
 public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+'@
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace AsciiSaver {
+  /* Finds windows that exactly cover a monitor with no title bar (fullscreen video,
+   * browser fullscreen, borderless games). Skips the desktop/taskbar, cloaked windows,
+   * click-through or tool overlays, and normal maximized windows (they have a caption). */
+  public static class FsScan {
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+
+    static readonly string[] ShellClasses = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow" };
+
+    /* one line per fullscreen window: "pid<TAB>class<TAB>title"; skips the given process ids */
+    public static string[] Find(uint[] skipPids) {
+      var found = new List<string>();
+      var skip = new HashSet<uint>(skipPids ?? new uint[0]);
+      EnumWindows((h, l) => {
+        try {
+          if (!IsWindowVisible(h) || IsIconic(h)) return true;
+          int cloaked;
+          if (DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, out cloaked, 4) == 0 && cloaked != 0) return true;
+          long style = GetWindowLongPtr(h, -16).ToInt64(), ex = GetWindowLongPtr(h, -20).ToInt64();
+          if ((style & 0x00C00000L) == 0x00C00000L) return true;          // has a title bar (normal / maximized window)
+          if ((ex & 0x00000080L) != 0 || (ex & 0x00000020L) != 0 || (ex & 0x08000000L) != 0) return true;   // tool / click-through / no-activate overlays
+          var cls = new StringBuilder(256); GetClassName(h, cls, 256);
+          if (Array.IndexOf(ShellClasses, cls.ToString()) >= 0) return true;
+          uint pid; GetWindowThreadProcessId(h, out pid);
+          if (skip.Contains(pid)) return true;
+          RECT r; if (!GetWindowRect(h, out r)) return true;
+          var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+          if (!GetMonitorInfo(MonitorFromWindow(h, 2 /* nearest */), ref mi)) return true;
+          RECT m = mi.rcMonitor;
+          if (r.L <= m.L && r.T <= m.T && r.R >= m.R && r.B >= m.B) {
+            var title = new StringBuilder(256); GetWindowText(h, title, 256);
+            found.Add(pid + "\t" + cls + "\t" + title);
+          }
+        } catch { }
+        return true;
+      }, IntPtr.Zero);
+      return found.ToArray();
+    }
+  }
+}
 '@
 
 $mediaOk = $false
@@ -100,7 +163,20 @@ while ($true) {
             'state' {
                 $st = 0
                 $null = [AsciiSaver.Native]::SHQueryUserNotificationState([ref]$st)
-                Out-Json @{ id = $id; type = 'state'; quns = $st }
+                # Windows' own flag misses browser fullscreen (and only looks at the main monitor),
+                # so also look for any window covering a whole monitor without a title bar
+                $skip = @([uint32]$PID)
+                if ($env:ASCII_SAVER_PID) { $skip += [uint32]$env:ASCII_SAVER_PID }
+                $fs = @()
+                try {
+                    foreach ($line in [AsciiSaver.FsScan]::Find([uint32[]]$skip)) {
+                        $p = $line.Split("`t")
+                        $name = ''
+                        try { $name = (Get-Process -Id ([int]$p[0]) -ErrorAction Stop).ProcessName } catch {}
+                        $fs += @{ process = $name; class = $p[1]; title = $p[2] }
+                    }
+                } catch {}
+                Out-Json @{ id = $id; type = 'state'; quns = $st; fullscreen = @($fs) }
             }
             'media' { Out-Json (Get-Media $id) }
             'resetart' { $script:lastKey = $null; Out-Json @{ id = $id; type = 'ok' } }

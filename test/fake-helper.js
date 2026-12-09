@@ -15,7 +15,8 @@ process.stdin.on('data', (d) => {
     const id = +idS || 0;
     if (cmd === 'state') {
       let q = 5; try { q = +fs.readFileSync(process.env.FAKE_QUNS_FILE, 'utf8').trim() || 5; } catch {}
-      out({ id, type: 'state', quns: q });
+      let full = []; try { full = JSON.parse(fs.readFileSync(process.env.FAKE_FS_FILE, 'utf8')); } catch {}
+      out({ id, type: 'state', quns: q, fullscreen: full });
     } else if (cmd === 'media') {
       const key = 'fake|Midnight Static Over The Harbor Lights|The Phosphor Ensemble|Signals From Afar';
       const m = { id, type: 'media', playing, kind: 'music', title: 'Midnight Static Over The Harbor Lights',

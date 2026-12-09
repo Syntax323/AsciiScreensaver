@@ -37,9 +37,9 @@
         </div>
       </div>
       <div class="row">
-        <label>Fit</label>
-        <div class="seg" data-key="videoFit">
-          <button data-val="cover">Fill screen</button><button data-val="contain">Show whole video</button>
+        <label>Playback speed</label>
+        <div class="seg" data-key="videoSpeed">
+          <button data-val="0.25">¼×</button><button data-val="0.5">½×</button><button data-val="1">1×</button><button data-val="1.5">1.5×</button><button data-val="2">2×</button><button data-val="3">3×</button>
         </div>
       </div>
       <div class="row">
@@ -59,7 +59,7 @@
     <div class="row">
       <label>Color</label>
       <div class="seg" data-key="colorMode">
-        <button data-val="color">Color</button><button data-val="bw">Black &amp; white</button><button data-val="green">Green</button><button data-val="amber">Amber</button>
+        <button data-val="color">Color</button><button data-val="bw">Black &amp; white</button>
       </div>
     </div>
     <div class="row">
@@ -69,10 +69,8 @@
       </div>
     </div>
     <div class="row">
-      <label>Frame rate</label>
-      <div class="seg" data-key="fps">
-        <button data-val="15">15</button><button data-val="30">30</button><button data-val="60">60</button>
-      </div>
+      <label>Frame rate <span id="fpsVal"></span> fps</label>
+      <input type="range" id="fps" min="10" max="60" step="1">
     </div>
     <div class="row">
       <label>Character size <span id="fontVal"></span>px</label>
@@ -86,6 +84,12 @@
       <label>Then</label>
       <div class="seg" data-key="startTransition">
         <button data-val="cut">Cut</button><button data-val="fade">Fade</button><button data-val="boxes">Boxes</button>
+      </div>
+    </div>
+    <div class="row" id="startSpeedRow">
+      <label>Start speed</label>
+      <div class="seg" data-key="startSpeed">
+        <button data-val="0.25">¼×</button><button data-val="0.5">½×</button><button data-val="1">1×</button><button data-val="1.5">1.5×</button><button data-val="2">2×</button><button data-val="3">3×</button>
       </div>
     </div>
     </div>
@@ -110,8 +114,8 @@
 
     <h2>// load-in</h2>
     <div class="row">
-      <label><input type="checkbox" id="enabled"> Start after</label>
-      <span><input type="number" id="timeoutMinutes" min="1" max="240"> minutes idle</span>
+      <label>Start after</label>
+      <span><input type="number" id="timeoutMinutes" min="0" max="240"> minutes idle <small class="dimtext">(0 = off)</small></span>
     </div>
     <div class="row">
       <label>Load-in</label>
@@ -127,8 +131,13 @@
     </div>
     <div id="hdrBox">
       <div class="row">
-        <label><input type="checkbox" id="liveBoxes"> Live desktop (boxes appear over your running desktop; live capture on HDR monitors)</label>
+        <label>Live desktop</label>
+        <div class="seg" data-key="liveBoxes">
+          <button data-val="true">On</button><button data-val="false">Off</button>
+        </div>
       </div>
+      <p class="hint" id="liveHint">The boxes appear over your running desktop (live capture on HDR monitors, a quick screenshot on the others).</p>
+      <div id="hdrSliders">
       <div class="row">
         <label>HDR screenshot brightness <span id="hdrGainVal"></span></label>
         <input type="range" id="hdrGain" min="0.4" max="1.6" step="0.05">
@@ -137,7 +146,8 @@
         <label>HDR screenshot contrast <span id="hdrGammaVal"></span></label>
         <input type="range" id="hdrGamma" min="0.5" max="2" step="0.05">
       </div>
-      <p class="hint">HDR sliders only affect monitors Windows reports as HDR: they tune the picture inside the boxes. Speed also applies to the start-animation hand-over.</p>
+      <p class="hint">Only affects monitors Windows reports as HDR: match the screenshot inside the boxes to your desktop.</p>
+      </div>
     </div>
 
     <h2>// general</h2>

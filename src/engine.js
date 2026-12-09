@@ -539,7 +539,11 @@ void main(){
    * resolution on import), so decoding is cheap. Each new frame goes straight
    * to the GPU; glyphs and colors are picked in the shader. */
   class VideoScene {
-    constructor(url, fit, paused, loop) { this.url = url; this.fit = fit || 'cover'; this.startPaused = !!paused; this.loop = loop !== false; }
+    constructor(url, fit, paused, loop, rate) {
+      this.url = url; this.fit = fit || 'cover'; this.startPaused = !!paused; this.loop = loop !== false;
+      this.rate = Math.max(0.1, Number(rate) || 1);
+    }
+    setRate(r) { this.rate = Math.max(0.1, Number(r) || 1); if (this.video) { this.video.defaultPlaybackRate = this.rate; this.video.playbackRate = this.rate; } }
     get finished() { const v = this.video; return !!(v && (v.ended || v.error)); }
     get gain() { return 1; }
     setup(r) {
@@ -547,6 +551,7 @@ void main(){
       r.grid.fill(0);
       const v = document.createElement('video');
       v.muted = true; v.loop = this.loop; v.playsInline = true; v.autoplay = !this.startPaused;
+      v.defaultPlaybackRate = this.rate; v.playbackRate = this.rate;
       v.preload = 'auto';
       v.src = this.url;
       if (!this.startPaused) v.play().catch(() => {});
@@ -727,7 +732,7 @@ void main(){
   // ------------------------------------------------------------------ per-video / per-mode looks
   /* Look settings live in settings.profiles, keyed 'video:<file>' or 'mode:<name>'.
    * Anything a profile doesn't set falls back to the top-level settings. */
-  const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps', 'intro', 'introVideo', 'rippleSpeed', 'startTransition'];
+  const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps', 'intro', 'introVideo', 'rippleSpeed', 'startTransition', 'videoSpeed', 'startSpeed'];
   const AsciiLook = {
     KEYS: LOOK_KEYS,
     key(s, mode) {
@@ -763,6 +768,7 @@ void main(){
       }
       // same scene: pick up look changes (in shuffle, the mode on screen keeps its own look)
       const prevFit = this.look.videoFit, prevIntro = this.look.intro, prevStart = this.look.introVideo;
+      if (this.scene && this.scene.setRate) this.scene.setRate(this._rate(true));   // speed changes apply live
       const reconfigured = this._applyLook(false);
       if (reconfigured || prevStart !== this.look.introVideo
         || (this.currentMode === 'video' && (prevFit !== this.look.videoFit || prevIntro !== this.look.intro))) this._buildScene();
@@ -817,14 +823,14 @@ void main(){
       const startUrl = skipStart ? null : this._startClipUrl();
       this.startClip = !!startUrl;
       if (startUrl) {                      // play the start animation once, then build the real scene
-        this.scene = new VideoScene(startUrl, this.look.videoFit, false, false);
+        this.scene = new VideoScene(startUrl, 'cover', false, false, this.look.startSpeed);
         this.scene.setup(this.r);
         return;
       }
       const isVideo = this.currentMode === 'video';
       const wantIntro = isVideo && this.look.intro !== 'off';
       this.scene = isVideo
-        ? new VideoScene(this.settings.videoUrl, this.look.videoFit, wantIntro)
+        ? new VideoScene(this.settings.videoUrl, 'cover', wantIntro, true, this.look.videoSpeed)
         : (PROCEDURAL[this.currentMode] || PROCEDURAL.mystify)();
       this.scene.setup(this.r);
       this.intro = null;
@@ -843,6 +849,12 @@ void main(){
       }
     }
     replayIntro() { this._buildScene(); }
+    /* playback speed of what's on screen: the start animation's or the video's (1 otherwise) */
+    _rate(resolveLook) {
+      const look = resolveLook ? AsciiLook.resolve(this.settings, AsciiLook.key(this.settings, this.currentMode)) : this.look;
+      if (!this.scene || !this.scene.setRate || !look) return 1;
+      return Math.max(0.1, Number(this.startClip ? look.startSpeed : look.videoSpeed) || 1);
+    }
 
     /* Keep a copy of the start animation's final frames (as drawn in ASCII), for the
      * fade / boxes hand-over to the main scene. */
@@ -975,7 +987,9 @@ void main(){
     }
     _frame(now) {
       // Cap the frame rate (monitors may refresh at 144 Hz+; 30 fps is plenty for ASCII).
-      const fps = (this.look && this.look.fps) || 30;
+      // a slowed-down video changes frames less often: draw less often too (saves work);
+      // sped up, drawing stays at the set rate and in-between frames are simply skipped
+      const fps = ((this.look && this.look.fps) || 30) * (this.intro ? 1 : Math.min(1, this._rate()));
       if (this.paused || now - this.last < 1000 / fps - 3) return;
       const dt = Math.min(0.25, (now - this.last) / 1000);
       this.last = now;

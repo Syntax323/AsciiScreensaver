@@ -53,14 +53,15 @@
   }
   // segmented buttons
   document.querySelectorAll('.seg').forEach((seg) => {
-    seg.querySelectorAll('button[data-val]').forEach((b) => { b.onclick = () => set({ [seg.dataset.key]: ['fps', 'loadInSpeed', 'renderScale', 'rippleSpeed'].includes(seg.dataset.key) ? +b.dataset.val : b.dataset.val }); });
+    seg.querySelectorAll('button[data-val]').forEach((b) => { b.onclick = () => set({ [seg.dataset.key]: ['fps', 'loadInSpeed', 'renderScale', 'rippleSpeed', 'videoSpeed', 'startSpeed'].includes(seg.dataset.key) ? +b.dataset.val
+      : seg.dataset.key === 'liveBoxes' ? b.dataset.val === 'true' : b.dataset.val }); });
   });
   // sliders / inputs
   $('fontSize').oninput = (e) => set({ fontSize: +e.target.value });
+  $('fps').oninput = (e) => set({ fps: +e.target.value });
   $('contrast').oninput = (e) => set({ contrast: +e.target.value });
   $('shuffleMinutes').oninput = (e) => set({ shuffleMinutes: +e.target.value });
-  $('timeoutMinutes').onchange = (e) => set({ timeoutMinutes: +e.target.value });
-  $('enabled').onchange = (e) => set({ enabled: e.target.checked });
+  $('timeoutMinutes').onchange = (e) => { const v = Math.max(0, Math.round(+e.target.value || 0)); set({ timeoutMinutes: v, enabled: v > 0 }); };
   $('openAtLogin').onchange = (e) => set({ openAtLogin: e.target.checked });
   $('hideWindows').onchange = (e) => set({ hideWindows: e.target.checked });
   $('skipFullscreen').onchange = (e) => set({ skipFullscreen: e.target.checked });
@@ -71,7 +72,7 @@
   $('replayIntro').onclick = () => saver.replayIntro();
   $('hdrGain').oninput = (e) => set({ hdrGain: +e.target.value });
   $('hdrGamma').oninput = (e) => set({ hdrGamma: +e.target.value });
-  $('liveBoxes').onchange = (e) => set({ liveBoxes: e.target.checked });
+
   $('introVideo').onchange = (e) => set({ introVideo: e.target.value || null });
   // Hiding the preview also stops it rendering; it stays paused while the fullscreen saver runs.
   let saverActive = false;
@@ -125,6 +126,9 @@
     if (s.look.intro === undefined) s.look = { ...s.look, intro: 'ripple' };   // ripple is on unless turned off
     if (s.look.rippleSpeed === undefined) s.look = { ...s.look, rippleSpeed: 1 };
     if (s.look.startTransition === undefined) s.look = { ...s.look, startTransition: 'cut' };
+    if (s.look.videoSpeed === undefined) s.look = { ...s.look, videoSpeed: 1 };
+    if (s.look.startSpeed === undefined) s.look = { ...s.look, startSpeed: 1 };
+    if (s.look.colorMode === 'green' || s.look.colorMode === 'amber') s.look = { ...s.look, colorMode: 'color' };
     if (s.loadInSpeed === undefined) s.loadInSpeed = 1;
     if (s.hdrGain === undefined) s.hdrGain = 1;
     if (s.hdrGamma === undefined) s.hdrGamma = 1;
@@ -134,6 +138,8 @@
       seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on',
         b.dataset.val === String(LOOK.includes(seg.dataset.key) ? s.look[seg.dataset.key] : s[seg.dataset.key]))));
     $('fontSize').value = s.look.fontSize; $('fontVal').textContent = s.look.fontSize;
+    const fps = Math.max(10, Math.min(60, Number(s.look.fps) || 30));
+    $('fps').value = fps; $('fpsVal').textContent = fps;
     $('contrast').value = s.look.contrast; $('contrastVal').textContent = (+s.look.contrast).toFixed(2);
     // which video / mode the look controls are editing
     const shuffle = s.mode === 'shuffle';
@@ -145,10 +151,13 @@
     $('lookBox').classList.toggle('locked', shuffle);
     $('loadInSpeedRow').classList.toggle('locked', s.loadIn === 'none' && !s.look.introVideo);
     $('hdrBox').classList.toggle('hidden', s.loadIn !== 'boxes');
-    $('liveBoxes').checked = s.liveBoxes !== false;
+    if (s.liveBoxes === undefined) s.liveBoxes = true;
+    $('hdrSliders').classList.toggle('hidden', s.liveBoxes !== false);   // sliders only matter for the screenshot version
+    $('liveHint').classList.toggle('hidden', s.liveBoxes === false);
     $('hdrGain').value = s.hdrGain; $('hdrGainVal').textContent = (+s.hdrGain).toFixed(2);
     $('hdrGamma').value = s.hdrGamma; $('hdrGammaVal').textContent = (+s.hdrGamma).toFixed(2);
     $('startTransitionRow').classList.toggle('locked', !s.look.introVideo);
+    $('startSpeedRow').classList.toggle('locked', !s.look.introVideo);
     $('rippleSpeedRow').classList.toggle('locked', s.look.intro === 'off');
     // start animation: any converted video except the one it would lead into
     const sel = $('introVideo');
@@ -161,7 +170,6 @@
     $('shuffleLookNote').classList.toggle('hidden', !shuffle);
     $('shuffleMinutes').value = s.shuffleMinutes; $('shuffleVal').textContent = s.shuffleMinutes;
     if (document.activeElement !== $('timeoutMinutes')) $('timeoutMinutes').value = s.timeoutMinutes;
-    $('enabled').checked = s.enabled;
     $('openAtLogin').checked = s.openAtLogin;
     $('hideWindows').checked = s.hideWindows;
     $('skipFullscreen').checked = s.skipFullscreen;

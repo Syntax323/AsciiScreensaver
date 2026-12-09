@@ -1,0 +1,70 @@
+# Builds ASCII Saver on Windows and publishes the zip as a GitHub Release
+# on every push to main.
+#  - New version in package.json  -> new release  vX.Y.Z
+#  - Same version as last push     -> that release's zip is replaced with the new build
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - '.gitignore'
+      - '.gitattributes'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Package
+        run: npm run pack
+
+      - name: Zip
+        id: zip
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $zip = "ASCII-Saver-win64-v$version.zip"
+          Compress-Archive -Path "dist/ASCII Saver-win32-x64" -DestinationPath $zip -CompressionLevel Optimal
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "zip=$zip"         >> $env:GITHUB_OUTPUT
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag   = "v${{ steps.zip.outputs.version }}"
+          $zip   = "${{ steps.zip.outputs.zip }}"
+          $sha   = "${{ github.sha }}".Substring(0, 7)
+          $msg   = git log -1 --pretty=%s
+          $notes = "Built from ${sha}: ${msg}`n`nDownload the zip, extract it and run ``ASCII Saver.exe``."
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # Same version pushed again: replace the zip and refresh the notes and tag.
+            git tag -f $tag
+            git push -f origin $tag
+            gh release upload $tag $zip --clobber
+            gh release edit $tag --notes $notes --latest
+          } else {
+            gh release create $tag $zip --title "ASCII Saver $tag" --notes $notes --target "${{ github.sha }}" --latest
+          }

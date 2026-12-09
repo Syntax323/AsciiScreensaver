@@ -1055,27 +1055,78 @@ async function downloadUpdate(asset, version) {
   if (want && want[1].toLowerCase() !== hash.digest('hex')) throw new Error('the download is damaged (checksum mismatch)');
   return { file, version, dir };
 }
-function installWhenIdle() {
+async function installWhenIdle() {
   if (!updateZip || update.state === 'installing') return;
   clearTimeout(updateTimer);
   // not while the screensaver is up or about to start: try again shortly
   if (saverWins.length || starting || exiting) { updateTimer = setTimeout(installWhenIdle, 30000); return; }
   setUpdate({ state: 'installing' });
-  if (UPDATE_TEST) { appendLog(`${new Date().toISOString()} update: (test) would install ${updateZip.file}`); return; }
+  if (UPDATE_TEST && !process.env.ASCII_SAVER_FAKE_UPDATER) { appendLog(`${new Date().toISOString()} update: (test) would install ${updateZip.file}`); return; }
+  // the installer leaves this file as the first thing it does: proof that it's running
+  const marker = path.join(updateZip.dir, 'started.txt');
+  try { fs.rmSync(marker, { force: true }); } catch {}
+  const log = (m) => { try { appendLog(`${new Date().toISOString()} update: ${m}`); } catch {} };
+  let how = null;
   try {
-    const script = fs.readFileSync(path.join(__dirname, 'helpers', 'update.ps1'), 'utf8');
     const ps1 = path.join(updateZip.dir, 'update.ps1');           // run from temp: the install folder gets replaced
-    fs.writeFileSync(ps1, '﻿' + script, 'utf8');
-    const installDir = path.dirname(process.execPath);
-    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1,
-      '-Zip', updateZip.file, '-Dest', installDir, '-WaitPid', String(process.pid), '-Exe', process.execPath,
-      '-Log', path.join(userDir(), 'display-log.txt'), '-Version', 'v' + updateZip.version],
-      { detached: true, stdio: 'ignore', windowsHide: true });
-    p.unref();
-    setTimeout(() => { app.isQuitting = true; app.quit(); }, 300);
+    const scriptArgs = ['-Zip', updateZip.file, '-Dest', path.dirname(process.execPath), '-WaitPid', String(process.pid),
+      '-Exe', process.execPath, '-Log', path.join(userDir(), 'display-log.txt'), '-Version', 'v' + updateZip.version, '-Marker', marker];
+    if (UPDATE_TEST) {                                            // tests: a stand-in installer (node script)
+      const p = spawn(process.execPath, [process.env.ASCII_SAVER_FAKE_UPDATER, ...scriptArgs],
+        { detached: true, stdio: 'ignore', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+      p.unref(); how = 'test';
+    } else {
+      fs.writeFileSync(ps1, '\ufeff' + fs.readFileSync(path.join(__dirname, 'helpers', 'update.ps1'), 'utf8'), 'utf8');
+      const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const q = (a) => /[\s"]/.test(a) ? `"${a}"` : a;
+      const cmd = [ps, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1, ...scriptArgs].map(q).join(' ');
+      // Started through Windows (WMI) rather than as our child, so it isn't closed along with
+      // this app when it quits (which happens when the app runs inside a Windows job).
+      how = await launchViaWmi(ps, cmd).catch((e) => { log(`starting through WMI failed (${e.message}), starting it directly`); return null; });
+      if (!how) {
+        const p = spawn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1, ...scriptArgs],
+          { detached: true, stdio: 'ignore', windowsHide: true });
+        p.unref(); how = 'direct';
+      }
+    }
   } catch (e) {
     setUpdate({ state: 'error', message: `couldn't start the installer: ${e.message}` });
+    return;
   }
+  log(`installer launched (${how}), waiting for it to start`);
+  // only close once the installer is confirmed running; otherwise stay open and say so
+  const t0 = Date.now();
+  while (Date.now() - t0 < 15000) {
+    if (fs.existsSync(marker)) { log('installer running, closing so it can replace the files'); app.isQuitting = true; app.quit(); return; }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  log('the installer never started (no sign of it after 15 s); staying open');
+  setUpdate({ state: 'error', message: "the installer didn't start, see Show log" });
+}
+/* Ask Windows (Win32_Process.Create) to start `cmd`, detached from this app. Resolves once it's created. */
+function launchViaWmi(ps, cmd) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    'try {',
+    '  $si = New-CimInstance -Namespace root/cimv2 -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }',
+    '  $r = Invoke-CimMethod -Namespace root/cimv2 -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:ASCII_SAVER_UPDATE_CMD; ProcessStartupInformation = $si }',
+    "  Write-Output ('RESULT ' + $r.ReturnValue + ' ' + $r.ProcessId)",
+    "} catch { Write-Output ('ERROR ' + $_.Exception.Message) }",
+  ].join('\n');
+  return new Promise((resolve, reject) => {
+    let out = '';
+    const p = spawn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { windowsHide: true, env: { ...process.env, ASCII_SAVER_UPDATE_CMD: cmd } });
+    const timer = setTimeout(() => { try { p.kill(); } catch {} reject(new Error('timed out')); }, 20000);
+    p.stdout.on('data', (d) => { out += d; });
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+    p.on('close', () => {
+      clearTimeout(timer);
+      const m = /RESULT (\d+) (\d+)/.exec(out);
+      if (m && m[1] === '0') resolve(`WMI, process ${m[2]}`);
+      else reject(new Error(m ? `Windows returned ${m[1]}` : (out.match(/ERROR (.*)/) || [, 'no answer'])[1].trim()));
+    });
+  });
 }
 function scheduleUpdateChecks() {
   // first check shortly after start, then every 6 hours (only while automatic updates are on)

@@ -1,4 +1,5 @@
-# ASCII Saver updater. Started by the app (from a copy in the temp folder) right before it quits:
+# ASCII Saver updater. Started by the app (from a copy in the temp folder, through Windows' WMI so
+# it outlives the app) right before it quits:
 # waits for the app to close, unpacks the downloaded release zip, copies it over the install
 # folder and starts the app again. Everything it does goes into the log.
 param(
@@ -7,10 +8,15 @@ param(
   [Parameter(Mandatory = $true)][int]$WaitPid,
   [Parameter(Mandatory = $true)][string]$Exe,
   [Parameter(Mandatory = $true)][string]$Log,
-  [string]$Version = ''
+  [string]$Version = '',
+  [string]$Marker = ''
 )
 $ErrorActionPreference = 'Stop'
 function Write-Log($m) { try { Add-Content -LiteralPath $Log -Value ("{0} update: {1}" -f (Get-Date -Format s), $m) } catch {} }
+
+# first: tell the app this script is running, so it can close
+if ($Marker) { try { Set-Content -LiteralPath $Marker -Value $PID } catch {} }
+Write-Log "started (process $PID)"
 
 $ok = $false
 try {

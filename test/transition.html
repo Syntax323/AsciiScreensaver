@@ -1,0 +1,17 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head>
+<body><canvas id="c"></canvas><script src="../src/engine.js"></script><script src="../src/transition.js"></script><script>
+// Box load-in over a stand-in desktop picture, revealing the given mode.
+window.run = (img, mode, videoUrl) => {
+  const canvas = document.getElementById('c');
+  window.saver = new AsciiSaver(canvas, { mode, videoUrl, activeVideo: 'v', colorMode: 'color', charset: 'classic', fontSize: 12, contrast: 1.2,
+    videoFit: 'cover', fps: 30, intro: 'ripple', rippleSpeed: 1, skipRippleIn: true, lowLatencyCanvas: true });
+  saver.pause(true); saver.start();
+  window.events = []; window.t0 = performance.now();
+  window.bt = new BoxTransition(document.body, { image: img, mainCanvas: canvas, speed: window.SPEED || 1,
+    onReveal: () => { events.push('reveal@' + bt.t.toFixed(2)); saver.pause(false); },
+    onDone: () => { events.push('done@' + bt.t.toFixed(2) + ' wall ' + ((performance.now() - window.t0) / 1000).toFixed(2) + 's'); saver.afterFrame = null; } });
+  saver.afterFrame = (drew) => bt.saverFrame(drew);
+  return BoxTransition.DURATION;
+};
+window.state = () => ({ t: +bt.t.toFixed(2), paused: !!saver.paused, overlay: !!bt.canvas.isConnected, fromSaver: bt.shotFromSaver, events });
+</script></body></html>

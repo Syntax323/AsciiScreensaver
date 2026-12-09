@@ -79,6 +79,82 @@ void main(){
   gl_FragColor = vec4(col * a, 1.);
 }`;
 
+  /* Intro: the paused first frame drawn at two character sizes at once. An expanding
+   * ripple made of dot characters (':' at the front, fading '.' rings behind it) sweeps
+   * across on the new grid; inside the front the new (finer) size shows, outside the old.
+   * Each size has its own crisp glyph row in the intro atlas: the ramp, then the dots. */
+  const INTRO_DOTS = ':.';
+  const FS_INTRO = `
+precision highp float;
+uniform sampler2D uSrc, uAtlas;
+uniform vec4 uSrcRect;
+uniform vec2 uRes, uAtlasSize, uCenter;
+uniform vec3 uLvlA, uLvlB;      // cell w, cell h, atlas row y
+uniform float uHasA, uRadius, uSpacing;
+uniform sampler2D uField;       // signed distance to the bright characters, 16-bit packed in r,g
+uniform vec4 uFieldInfo;        // min, range, px per sample, has field
+uniform vec2 uFieldSize;
+uniform float uRampLen, uMono, uGain, uContrast;
+uniform vec3 uTint;
+vec3 srcAt(vec2 px) {
+  vec2 uv = (px - uSrcRect.xy) / uSrcRect.zw;
+  if (uv.x < 0. || uv.y < 0. || uv.x > 1. || uv.y > 1.) return vec3(0.);
+  return texture2D(uSrc, uv).rgb;
+}
+// < 0 inside the characters, > 0 out over the black space (falls back to distance from uCenter)
+float sdAt(vec2 px) {
+  if (uFieldInfo.w < 0.5) return length(px - uCenter);
+  vec2 uv = clamp((floor(px / uFieldInfo.z) + 0.5) / uFieldSize, 0., 1.);
+  vec4 e = texture2D(uField, uv);
+  return uFieldInfo.x + (e.r * 255. * 256. + e.g * 255.) / 65535. * uFieldInfo.y;
+}
+vec3 cellColor(vec2 c, vec2 cs) {
+  vec2 o = cs * 0.25;
+  return (srcAt(c + vec2(-o.x, -o.y)) + srcAt(c + vec2(o.x, -o.y))
+        + srcAt(c + vec2(-o.x,  o.y)) + srcAt(c + vec2(o.x,  o.y))) * 0.25;
+}
+vec3 shade(vec3 rgb, float lum) {
+  if (uMono > 0.5) return uTint * (0.3 + 0.7 * lum);
+  float m = max(max(rgb.r, rgb.g), rgb.b);
+  return mix(rgb, rgb / max(m, 0.001), 0.6) * (0.35 + 0.65 * lum);
+}
+float glyph(float idx, vec2 local, vec3 L) {
+  return texture2D(uAtlas, vec2((idx + local.x) * L.x, L.z + local.y * L.y) / uAtlasSize).a;
+}
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+
+  // ripple rings, laid out on the new grid: front ring k=0 (':'), then k=1,2 ('.') fading
+  vec2 csB = uLvlB.xy;
+  vec2 cellB = floor(p / csB);
+  vec2 cB = (cellB + 0.5) * csB;
+  float dB = sdAt(cB);
+  float thick = 0.5 * max(csB.x, csB.y);
+  for (int k = 0; k < 3; k++) {
+    float r = uRadius - float(k) * uSpacing;
+    if ((uFieldInfo.w > 0.5 || r > 0.) && abs(dB - r) < thick) {
+      vec3 rgb = cellColor(cB, csB);
+      float fade = 1. - float(k) * 0.3;
+      vec3 col = uMono > 0.5 ? uTint : mix(shade(rgb, 1.), vec3(1.), 0.55);
+      float a = glyph(uRampLen + (k == 0 ? 0. : 1.), (p - cellB * csB) / csB, uLvlB);
+      gl_FragColor = vec4(min(col * fade * a, vec3(1.)), 1.);
+      return;
+    }
+  }
+
+  bool useB = sdAt(p) < uRadius;
+  if (!useB && uHasA < 0.5) { gl_FragColor = vec4(0., 0., 0., 1.); return; }
+  vec3 L = useB ? uLvlB : uLvlA;
+  vec2 cs = L.xy;
+  vec2 cell = floor(p / cs);
+  vec3 rgb = cellColor((cell + 0.5) * cs, cs);
+  float lum = dot(rgb, vec3(0.299, 0.587, 0.114)) * uGain;
+  lum = clamp((lum - 0.5) * uContrast + 0.5, 0., 1.);
+  float idx = floor(lum * (uRampLen - 1.) + 0.5);
+  float a = glyph(idx, (p - cell * cs) / cs, L);
+  gl_FragColor = vec4(shade(rgb, lum) * a, 1.);
+}`;
+
   class AsciiRenderer {
     constructor(canvas, opts) {
       this.canvas = canvas;
@@ -101,6 +177,7 @@ void main(){
         for (const n of names) u[n] = gl.getUniformLocation(prog, n);
         return { prog, u };
       };
+      this._link = link;
       this.main = link(FS, ['uGrid', 'uAtlas', 'uFlip', 'uGridSize', 'uCell', 'uRes', 'uRampLen', 'uGlyphCount', 'uMono', 'uTint', 'uGain', 'uContrast']);
       this.cells = link(FS_CELLS, ['uSrc', 'uSrcRect', 'uGridSize', 'uCell']);
       const buf = gl.createBuffer();
@@ -155,6 +232,117 @@ void main(){
       this.resize();
     }
 
+    /* Build the intro atlas: one row of ramp glyphs per font size (largest first).
+     * Returns [{px, cw, ch, row}]; cell sizes match configure() for the same px. */
+    prepareIntro(pxList, charset) {
+      const gl = this.gl;
+      if (!this.intro) {
+        this.intro = this._link(FS_INTRO, ['uSrc', 'uAtlas', 'uSrcRect', 'uRes', 'uAtlasSize', 'uCenter', 'uLvlA', 'uLvlB',
+          'uHasA', 'uRadius', 'uSpacing', 'uRampLen', 'uMono', 'uGain', 'uContrast', 'uTint', 'uField', 'uFieldInfo', 'uFieldSize']);
+        gl.useProgram(this.intro.prog);
+        gl.uniform1i(this.intro.u.uSrc, 2);
+        gl.uniform1i(this.intro.u.uAtlas, 4);
+        gl.uniform1i(this.intro.u.uField, 5);
+        this.fieldTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+        this.introAtlasTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this.introAtlasTex);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      }
+      const ramp = Array.from(CHARSETS[charset] || CHARSETS.classic);
+      const glyphs = ramp.concat(Array.from(INTRO_DOTS));   // ripple dots follow the ramp
+      const m = document.createElement('canvas').getContext('2d');
+      const fontOf = (px) => `bold ${px}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", "Courier New", monospace`;
+      let y = 0;
+      const levels = pxList.map((px) => {
+        m.font = fontOf(px);
+        const L = { px, cw: Math.max(3, Math.round(m.measureText('M').width)), ch: Math.max(5, Math.round(px * 1.18)), row: y };
+        y += L.ch;
+        return L;
+      });
+      const atlas = document.createElement('canvas');
+      atlas.width = Math.max(...levels.map((L) => L.cw * glyphs.length));
+      atlas.height = y;
+      const a = atlas.getContext('2d');
+      a.fillStyle = '#fff'; a.textAlign = 'center'; a.textBaseline = 'middle';
+      for (const L of levels) {
+        a.font = fontOf(L.px);
+        glyphs.forEach((g, i) => a.fillText(g, i * L.cw + L.cw / 2, L.row + L.ch / 2 + 1));
+      }
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, this.introAtlasTex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
+      this.introAtlasSize = [atlas.width, atlas.height];
+      this.introRampLen = ramp.length;
+      this.lastIntroKey = null;
+      this.introField = null;
+      return levels;
+    }
+
+    /* bytes: RGBA, signed distance packed 16-bit in r,g; info: [min, range, pxPerSample] */
+    setIntroField(bytes, w, h, info) {
+      const gl = this.gl;
+      if (!bytes) { this.introField = null; return; }
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+      this.introField = { w, h, info };
+      this.lastIntroKey = null;
+    }
+
+    uploadSource(src) {
+      const gl = this.gl;
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    }
+
+    /* o: { srcRect, A (level or null = empty), B, center, radius, band, amp, colorMode, gain, contrast } */
+    drawIntro(o) {
+      const key = [o.radius.toFixed(1), o.A ? o.A.px : 0, o.B.px, o.colorMode, o.contrast, this.canvas.width, this.canvas.height].join('|');
+      if (key === this.lastIntroKey) return false;      // holding still: keep the last frame
+      this.lastIntroKey = key;
+      this.drew = true;
+      this.lastKey = null;
+      const gl = this.gl, u = this.intro.u;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.useProgram(this.intro.prog);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, this.introAtlasTex);
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, this.fieldTex);
+      const fld = this.introField;
+      gl.uniform4f(u.uFieldInfo, fld ? fld.info[0] : 0, fld ? fld.info[1] : 1, fld ? fld.info[2] : 1, fld ? 1 : 0);
+      gl.uniform2f(u.uFieldSize, fld ? fld.w : 1, fld ? fld.h : 1);
+      const A = o.A || o.B;
+      gl.uniform4fv(u.uSrcRect, o.srcRect);
+      gl.uniform2f(u.uRes, this.canvas.width, this.canvas.height);
+      gl.uniform2f(u.uAtlasSize, this.introAtlasSize[0], this.introAtlasSize[1]);
+      gl.uniform2f(u.uCenter, o.center[0], o.center[1]);
+      gl.uniform3f(u.uLvlA, A.cw, A.ch, A.row);
+      gl.uniform3f(u.uLvlB, o.B.cw, o.B.ch, o.B.row);
+      gl.uniform1f(u.uHasA, o.A ? 1 : 0);
+      gl.uniform1f(u.uRadius, o.radius);
+      gl.uniform1f(u.uSpacing, o.spacing);
+      gl.uniform1f(u.uRampLen, this.introRampLen);
+      const tint = TINTS[o.colorMode];
+      gl.uniform1f(u.uMono, tint ? 1 : 0);
+      gl.uniform3fv(u.uTint, tint || [1, 1, 1]);
+      gl.uniform1f(u.uGain, o.gain || 1);
+      gl.uniform1f(u.uContrast, o.contrast || 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      return true;
+    }
+
     resize() {
       const c = this.canvas, gl = this.gl;
       this.cols = Math.ceil(c.width / this.cellW);
@@ -181,6 +369,7 @@ void main(){
         this.cols, this.rows, this.cellW, this.glyphCount, this.canvas.width, this.canvas.height].join('|');
       if (opts.source && !opts.upload && key === this.lastKey) return false;
       this.lastKey = key;
+      this.drew = true;
 
       let gridTex = this.gridTex, flip = 0;
       if (opts.source) {
@@ -350,15 +539,17 @@ void main(){
    * resolution on import), so decoding is cheap. Each new frame goes straight
    * to the GPU; glyphs and colors are picked in the shader. */
   class VideoScene {
-    constructor(url, fit) { this.url = url; this.fit = fit || 'cover'; }
+    constructor(url, fit, paused, loop) { this.url = url; this.fit = fit || 'cover'; this.startPaused = !!paused; this.loop = loop !== false; }
+    get finished() { const v = this.video; return !!(v && (v.ended || v.error)); }
     get gain() { return 1; }
     setup(r) {
       this.r = r;
       r.grid.fill(0);
       const v = document.createElement('video');
-      v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true;
+      v.muted = true; v.loop = this.loop; v.playsInline = true; v.autoplay = !this.startPaused;
+      v.preload = 'auto';
       v.src = this.url;
-      v.play().catch(() => {});
+      if (!this.startPaused) v.play().catch(() => {});
       this.video = v;
       this.fresh = false;
       const onFrame = () => { this.fresh = true; if (this.video === v) v.requestVideoFrameCallback(onFrame); };
@@ -387,6 +578,7 @@ void main(){
       return [(W - w) / 2, (H - h) / 2, w, h];
     }
     frame() {}
+    play() { if (this.video) this.video.play().catch(() => {}); }
     destroy() { const v = this.video; this.video = null; if (v) { v.pause(); v.removeAttribute('src'); v.load(); } }
   }
 
@@ -507,10 +699,35 @@ void main(){
     starfield: 'Starfield', fire: 'Fire', shuffle: 'Shuffle procedurals',
   };
 
+  // ------------------------------------------------------------------ intro timeline
+  /* Ripple from nothing to the coarsest size, then step by step to the final size,
+   * holding briefly between steps; null once it's time to play. */
+  class IntroRipple {
+    constructor(n) {
+      const RIPPLE = 1.1;
+      this.t = 0;
+      this.segs = [];
+      let t = 0;
+      for (let i = 0; i < n; i++) {
+        this.segs.push({ from: i - 1, to: i, start: t, dur: RIPPLE,
+          center: [0.5 + (Math.random() - 0.5) * 0.35, 0.5 + (Math.random() - 0.5) * 0.35] });
+        t += RIPPLE + (i === 0 ? 1.0 : i === n - 1 ? 0.5 : 0.6);
+      }
+      this.total = t;
+    }
+    at(t) {
+      if (t >= this.total) return null;
+      let s = this.segs[0];
+      for (const x of this.segs) if (x.start <= t) s = x;
+      const k = Math.min(1, (t - s.start) / s.dur);
+      return { from: s.from, to: s.to, center: s.center, p: 0.5 - 0.5 * Math.cos(Math.PI * k) };
+    }
+  }
+
   // ------------------------------------------------------------------ per-video / per-mode looks
   /* Look settings live in settings.profiles, keyed 'video:<file>' or 'mode:<name>'.
    * Anything a profile doesn't set falls back to the top-level settings. */
-  const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps'];
+  const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps', 'intro', 'introVideo', 'rippleSpeed', 'startTransition'];
   const AsciiLook = {
     KEYS: LOOK_KEYS,
     key(s, mode) {
@@ -529,6 +746,7 @@ void main(){
     /* settings: { mode, colorMode, charset, fontSize, contrast, videoUrl, videoFit, shuffleMinutes } */
     constructor(canvas, settings) {
       this.canvas = canvas;
+      this.skipRippleIn = !!(settings && settings.skipRippleIn);   // box load-in: start already at coarse characters
       this.r = new AsciiRenderer(canvas, { lowLatency: settings && settings.lowLatencyCanvas });
       this.settings = {};
       this.running = false;
@@ -544,9 +762,10 @@ void main(){
         return;
       }
       // same scene: pick up look changes (in shuffle, the mode on screen keeps its own look)
-      const prevFit = this.look.videoFit;
+      const prevFit = this.look.videoFit, prevIntro = this.look.intro, prevStart = this.look.introVideo;
       const reconfigured = this._applyLook(false);
-      if (reconfigured || (this.currentMode === 'video' && prevFit !== this.look.videoFit)) this._buildScene();
+      if (reconfigured || prevStart !== this.look.introVideo
+        || (this.currentMode === 'video' && (prevFit !== this.look.videoFit || prevIntro !== this.look.intro))) this._buildScene();
     }
     /* Resolve the look for the mode on screen; returns true if the glyph grid had to be rebuilt. */
     _applyLook(force) {
@@ -586,19 +805,175 @@ void main(){
       this._buildScene();
       this.sceneStart = performance.now();
     }
-    _buildScene() {
+    _startClipUrl() {
+      const f = this.look.introVideo;
+      const v = f && (this.settings.videos || []).find((x) => x.file === f && x.status === 'ready');
+      return v ? v.url : null;
+    }
+    /* skipStart: the start animation already played (or isn't wanted) */
+    _buildScene(skipStart) {
       if (this.scene && this.scene.destroy) this.scene.destroy();
-      this.scene = this.currentMode === 'video'
-        ? new VideoScene(this.settings.videoUrl, this.look.videoFit)
+      this.intro = null;
+      const startUrl = skipStart ? null : this._startClipUrl();
+      this.startClip = !!startUrl;
+      if (startUrl) {                      // play the start animation once, then build the real scene
+        this.scene = new VideoScene(startUrl, this.look.videoFit, false, false);
+        this.scene.setup(this.r);
+        return;
+      }
+      const isVideo = this.currentMode === 'video';
+      const wantIntro = isVideo && this.look.intro !== 'off';
+      this.scene = isVideo
+        ? new VideoScene(this.settings.videoUrl, this.look.videoFit, wantIntro)
         : (PROCEDURAL[this.currentMode] || PROCEDURAL.mystify)();
       this.scene.setup(this.r);
+      this.intro = null;
+      if (wantIntro) {
+        // character sizes from coarse to the final one; the final matches configure() exactly
+        const f = Math.max(4, Math.round(this.look.fontSize * this._scale()));
+        const rampLen = Array.from(CHARSETS[this.look.charset] || CHARSETS.classic).length;
+        const maxTex = this.r.gl.getParameter(this.r.gl.MAX_TEXTURE_SIZE) || 4096;
+        let top = 4;
+        while (top > 1.6 && f * top * 0.65 * (rampLen + 2) > maxTex) top *= 0.85;   // keep the atlas within GPU limits
+        const mults = [top, 1 + (top - 1) * 0.5, 1 + (top - 1) * 0.2, 1];
+        const pxs = [...new Set(mults.map((m) => Math.max(4, Math.round(f * m))))].sort((a, b) => b - a);
+        this.introLevels = this.r.prepareIntro(pxs, this.look.charset);
+        this.intro = new IntroRipple(this.introLevels.length);
+        if (this.skipRippleIn) { this.intro.t = this.intro.segs[0].start + this.intro.segs[0].dur; this.skipRippleIn = false; }
+      }
+    }
+    replayIntro() { this._buildScene(); }
+
+    /* Keep a copy of the start animation's final frames (as drawn in ASCII), for the
+     * fade / boxes hand-over to the main scene. */
+    _snapClip() {
+      const v = this.scene.video;
+      if (!v || !v.duration || v.duration - v.currentTime > 0.4) return;
+      if (!this.clipSnap || this.clipSnap.width !== this.canvas.width || this.clipSnap.height !== this.canvas.height) {
+        this.clipSnap = document.createElement('canvas');
+        this.clipSnap.width = this.canvas.width; this.clipSnap.height = this.canvas.height;
+      }
+      this.clipSnap.getContext('2d').drawImage(this.canvas, 0, 0);
+      this.clipSnapped = true;
+    }
+
+    /* Start animation finished: hand over with a cut, a fade, or the boxes. */
+    _endStartClip() {
+      this.startClip = false;
+      const how = this.look.startTransition || 'cut';
+      const snap = this.clipSnapped ? this.clipSnap : null;
+      this.clipSnap = null; this.clipSnapped = false;
+      const speed = Number(this.settings.loadInSpeed) || 1;
+      const parent = this.canvas.parentNode;
+      if (how === 'boxes' && snap && global.BoxTransition) {
+        this.skipRippleIn = true;
+        this._buildScene(true);
+        this.pause(true);
+        const hook = (drew) => bt.saverFrame(drew);
+        const bt = new global.BoxTransition(parent, { image: snap, mainCanvas: this.canvas, speed,
+          onReveal: () => this.pause(false),
+          onDone: () => { if (this.afterFrame === hook) this.afterFrame = null; } });
+        this.afterFrame = hook;
+        return;
+      }
+      this._buildScene(true);
+      if (how === 'fade' && snap) {
+        const ms = 900 / speed;
+        Object.assign(snap.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', zIndex: 4,
+          pointerEvents: 'none', transition: `opacity ${ms}ms ease` });
+        parent.appendChild(snap);
+        requestAnimationFrame(() => requestAnimationFrame(() => { snap.style.opacity = '0'; }));
+        setTimeout(() => snap.remove(), ms + 150);
+      }
+    }
+
+    /* Signed distance (px) from the bright characters of the paused first frame:
+     * negative inside them, positive over the black space. The ripple starts deep
+     * inside the characters and rolls outward. */
+    _buildField(v) {
+      const W = this.canvas.width, H = this.canvas.height, k = 8;
+      const gw = Math.ceil(W / k), gh = Math.ceil(H / k), n = gw * gh;
+      const c = document.createElement('canvas'); c.width = gw; c.height = gh;
+      const x = c.getContext('2d', { willReadFrequently: true });
+      x.fillStyle = '#000'; x.fillRect(0, 0, gw, gh);
+      const r = this.scene.srcRect();
+      x.drawImage(v, r[0] / k, r[1] / k, r[2] / k, r[3] / k);
+      const d = x.getImageData(0, 0, gw, gh).data;
+      const con = this.look.contrast || 1, gain = this.scene.gain || 1;
+      const inside = new Uint8Array(n);
+      let count = 0;
+      for (let i = 0; i < n; i++) {
+        let l = (0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]) / 255 * gain;
+        l = Math.min(1, Math.max(0, (l - 0.5) * con + 0.5));
+        if (l > 0.25) { inside[i] = 1; count++; }
+      }
+      if (!count || count === n) { this.r.setIntroField(null); this.field = null; return; }   // nothing to start from
+      // two-pass chamfer distance transform, once towards the characters, once away from them
+      const dist = (target) => {
+        const D = new Float32Array(n), INF = 1e9, s2 = Math.SQRT2;
+        for (let i = 0; i < n; i++) D[i] = inside[i] === target ? 0 : INF;
+        for (let yy = 0; yy < gh; yy++) for (let xx = 0; xx < gw; xx++) {
+          const i = yy * gw + xx; let m = D[i];
+          if (xx > 0) m = Math.min(m, D[i - 1] + 1);
+          if (yy > 0) { m = Math.min(m, D[i - gw] + 1); if (xx > 0) m = Math.min(m, D[i - gw - 1] + s2); if (xx < gw - 1) m = Math.min(m, D[i - gw + 1] + s2); }
+          D[i] = m;
+        }
+        for (let yy = gh - 1; yy >= 0; yy--) for (let xx = gw - 1; xx >= 0; xx--) {
+          const i = yy * gw + xx; let m = D[i];
+          if (xx < gw - 1) m = Math.min(m, D[i + 1] + 1);
+          if (yy < gh - 1) { m = Math.min(m, D[i + gw] + 1); if (xx < gw - 1) m = Math.min(m, D[i + gw + 1] + s2); if (xx > 0) m = Math.min(m, D[i + gw - 1] + s2); }
+          D[i] = m;
+        }
+        return D;
+      };
+      const toChars = dist(1), toBlack = dist(0);
+      const sd = new Float32Array(n);
+      let mn = Infinity, mx = -Infinity;
+      for (let i = 0; i < n; i++) {
+        sd[i] = (inside[i] ? -toBlack[i] : toChars[i]) * k;
+        if (sd[i] < mn) mn = sd[i]; if (sd[i] > mx) mx = sd[i];
+      }
+      const range = Math.max(1, mx - mn), bytes = new Uint8Array(n * 4);
+      for (let i = 0; i < n; i++) {
+        const q = Math.round((sd[i] - mn) / range * 65535);
+        bytes[i * 4] = q >> 8; bytes[i * 4 + 1] = q & 255; bytes[i * 4 + 3] = 255;
+      }
+      this.r.setIntroField(bytes, gw, gh, [mn, range, k]);
+      this.field = { min: mn, max: mx };
+    }
+    _drawIntro(dt) {
+      const src = this.scene.source;
+      if (!src) return true;                       // wait for the first frame before starting the clock
+      if (!this.intro.uploaded) { this.r.uploadSource(src); this._buildField(src); this.intro.uploaded = true; dt = 0; }
+      this.intro.t += dt * (Number(this.look.rippleSpeed) || 1);   // 0.5 slow ... 2 very fast
+      const st = this.intro.at(this.intro.t);
+      if (!st) { this.intro = null; this.scene.play(); return false; }
+      const W = this.canvas.width, H = this.canvas.height;
+      const cx = st.center[0] * W, cy = st.center[1] * H;
+      const maxD = Math.max(Math.hypot(cx, cy), Math.hypot(W - cx, cy), Math.hypot(cx, H - cy), Math.hypot(W - cx, H - cy));
+      const A = st.from >= 0 ? this.introLevels[st.from] : null, B = this.introLevels[st.to];
+      const spacing = Math.max(B.ch * 2.5, Math.max(W, H) * 0.035);   // gap between the dot rings
+      const radius = this.field
+        ? this.field.min - spacing + st.p * (this.field.max - this.field.min + spacing * 3.5)
+        : st.p * (maxD + spacing * 2.5);
+      this.r.drawIntro({ srcRect: this.scene.srcRect(), A, B, center: [cx, cy], radius, spacing, colorMode: this.look.colorMode, gain: this.scene.gain, contrast: this.look.contrast || 1 });
+      return true;
     }
     start() { if (!this.running) { this.running = true; this.last = performance.now(); requestAnimationFrame(this._loop); } }
     stop() { this.running = false; if (this.scene && this.scene.destroy) this.scene.destroy(); }
-    pause(p) { this.paused = p; if (this.scene && this.scene.video) p ? this.scene.video.pause() : this.scene.video.play().catch(() => {}); }
+    pause(p) {
+      this.paused = p;
+      if (this.scene && this.scene.video) { if (p) this.scene.video.pause(); else if (!this.intro) this.scene.video.play().catch(() => {}); }
+    }
     _loop(now) {
       if (!this.running) return;
       requestAnimationFrame(this._loop);
+      this.r.drew = false;
+      this._frame(now);
+      if (this.startClip && this.r.drew) this._snapClip();
+      if (this.afterFrame) this.afterFrame(this.r.drew);   // e.g. the box transition reads this frame
+    }
+    _frame(now) {
       // Cap the frame rate (monitors may refresh at 144 Hz+; 30 fps is plenty for ASCII).
       const fps = (this.look && this.look.fps) || 30;
       if (this.paused || now - this.last < 1000 / fps - 3) return;
@@ -607,7 +982,9 @@ void main(){
       if (this._syncSize()) { this.r.resize(); this._buildScene(); }
       const s = this.settings;
       if (s.mode === 'shuffle' && now - this.sceneStart > (s.shuffleMinutes || 2) * 60000) this._newScene();
+      if (this.startClip && this.scene.finished) this._endStartClip();
       this.scene.frame(dt);
+      if (this.intro && this._drawIntro(dt)) return;
       const source = this.scene.source || null;
       this.r.draw({
         colorMode: this.look.colorMode,

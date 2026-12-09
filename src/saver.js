@@ -5,8 +5,25 @@
   // "static" = a monitor that stays plain black (Animate: main monitor only). Nothing is
   // rendered, so it costs next to nothing; the now-playing widget can still appear.
   const isStatic = new URLSearchParams(location.search).get('static') === '1';
-  const saver = isStatic ? null : new AsciiSaver(canvas, settings);
-  if (saver) saver.start(); else canvas.style.display = 'none';
+  // Box load-in: the desktop snapshot breaks into boxes; the screensaver is held until they leave.
+  const tr = settings.loadIn === 'boxes' ? await api.getTransition() : null;
+  const saver = isStatic ? null : new AsciiSaver(canvas, tr ? { ...settings, skipRippleIn: true } : settings);
+  if (saver) { if (tr) saver.pause(true); saver.start(); } else canvas.style.display = 'none';
+  const startBoxes = (extra) => {
+    const bt = new BoxTransition(document.body, {
+      image: tr.image, mainCanvas: saver ? canvas : null, speed: tr.speed, correction: tr.correction,
+      onFirstFrame: () => api.transitionReady(),   // the window is shown only now: no flash
+      onReveal: () => { if (saver) saver.pause(false); },
+      onDone: () => { if (saver) saver.afterFrame = null; },
+      ...extra,
+    });
+    if (saver) saver.afterFrame = (drew) => bt.saverFrame(drew);
+  };
+  if (tr && tr.liveOut) {
+    // live load-in: the overlay window does the first half over the running desktop; this
+    // window takes over box-for-box (same layout) for the drop-away to the screensaver
+    api.waitStartOut().then((layout) => startBoxes({ startAt: 'out', layout }));
+  } else if (tr) startBoxes({});
   const nowPlaying = new NowPlaying(document.body, settings);
   api.onSettings((s) => { if (saver) saver.apply(s); nowPlaying.applySettings(s.look || s); });
   api.onMedia((m) => nowPlaying.update(m));

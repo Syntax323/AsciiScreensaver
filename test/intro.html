@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}canvas{display:block;width:100vw;height:100vh}</style></head>
+<body><canvas id="c"></canvas><script src="../src/engine.js"></script><script src="../src/transition.js"></script><script>
+window.startIntro = (url, colorMode, startUrl, speed) => {
+  window.saver = new AsciiSaver(document.getElementById('c'), { mode: 'video', videoUrl: url, activeVideo: 'v', colorMode: colorMode || 'color',
+    charset: 'classic', fontSize: 12, contrast: 1.2, videoFit: 'cover', fps: 30, intro: 'ripple', rippleSpeed: speed || 1, lowLatencyCanvas: false,
+    introVideo: startUrl ? 's' : null, startTransition: window.START_TR || 'cut', loadInSpeed: 1, videos: startUrl ? [{ file: 's', url: startUrl, status: 'ready', name: 'start' }] : [] });
+  const orig = saver.r.draw.bind(saver.r);
+  window.firstNormalDraw = null;
+  saver.r.draw = (o) => { if (window.firstNormalDraw === null && !saver.startClip) window.firstNormalDraw = saver.scene.video.currentTime; return orig(o); };
+  saver.start();
+  return true;
+};
+window.introState = () => ({ startClip: !!saver.startClip, field: saver.field ? [Math.round(saver.field.min), Math.round(saver.field.max)] : null, t: saver.intro ? +saver.intro.t.toFixed(2) : 'done', 
+  paused: saver.scene.video.paused, time: +saver.scene.video.currentTime.toFixed(2), firstNormalDraw: window.firstNormalDraw });
+</script></body></html>

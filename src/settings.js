@@ -12,6 +12,33 @@
   ];
 
   let s = await api.getSettings();
+
+  // Collapsible sections: each heading folds everything up to the next heading.
+  // The test button and its hint stay outside, always visible. Folded state is saved.
+  const folded = new Set(s.collapsed || []);
+  const makeFoldable = (container) => {
+    let body = null;
+    for (const node of [...container.children]) {
+      if (node.id === 'test') break;
+      if (node.tagName === 'H2') {
+        const key = node.textContent.replace('//', '').split('·')[0].trim();
+        node.dataset.sec = key;
+        node.classList.add('fold');
+        const own = body = document.createElement('div');    // this heading's own body (not the loop variable)
+        own.className = 'secBody';
+        node.after(own);
+        const apply = () => { node.classList.toggle('closed', folded.has(key)); own.classList.toggle('closed', folded.has(key)); };
+        node.onclick = () => {
+          folded.has(key) ? folded.delete(key) : folded.add(key);
+          apply();
+          api.setSettings({ collapsed: [...folded] });
+        };
+        apply();
+      } else if (body) body.appendChild(node);
+    }
+  };
+  makeFoldable($('videoBox'));
+  makeFoldable(document.querySelector('.controls'));
   const saver = new AsciiSaver($('preview'), s);
   saver.start();
 
@@ -26,7 +53,7 @@
   }
   // segmented buttons
   document.querySelectorAll('.seg').forEach((seg) => {
-    seg.querySelectorAll('button').forEach((b) => { b.onclick = () => set({ [seg.dataset.key]: ['fps', 'fadeSeconds', 'renderScale'].includes(seg.dataset.key) ? +b.dataset.val : b.dataset.val }); });
+    seg.querySelectorAll('button[data-val]').forEach((b) => { b.onclick = () => set({ [seg.dataset.key]: ['fps', 'loadInSpeed', 'renderScale', 'rippleSpeed'].includes(seg.dataset.key) ? +b.dataset.val : b.dataset.val }); });
   });
   // sliders / inputs
   $('fontSize').oninput = (e) => set({ fontSize: +e.target.value });
@@ -40,6 +67,12 @@
   $('showNowPlaying').onchange = (e) => set({ showNowPlaying: e.target.checked });
   $('lowLatencyCanvas').onchange = (e) => set({ lowLatencyCanvas: e.target.checked });
   $('test').onclick = () => api.testSaver();
+  $('showLog').onclick = () => api.openLog();
+  $('replayIntro').onclick = () => saver.replayIntro();
+  $('hdrGain').oninput = (e) => set({ hdrGain: +e.target.value });
+  $('hdrGamma').oninput = (e) => set({ hdrGamma: +e.target.value });
+  $('liveBoxes').onchange = (e) => set({ liveBoxes: e.target.checked });
+  $('introVideo').onchange = (e) => set({ introVideo: e.target.value || null });
   // Hiding the preview also stops it rendering; it stays paused while the fullscreen saver runs.
   let saverActive = false;
   const syncPause = () => saver.pause(saverActive || !!s.previewHidden);
@@ -89,6 +122,12 @@
   function render(next, local) {
     s = next;
     if (!s.look) { s.lookKey = AsciiLook.key(s); s.look = AsciiLook.resolve(s, s.lookKey); }
+    if (s.look.intro === undefined) s.look = { ...s.look, intro: 'ripple' };   // ripple is on unless turned off
+    if (s.look.rippleSpeed === undefined) s.look = { ...s.look, rippleSpeed: 1 };
+    if (s.look.startTransition === undefined) s.look = { ...s.look, startTransition: 'cut' };
+    if (s.loadInSpeed === undefined) s.loadInSpeed = 1;
+    if (s.hdrGain === undefined) s.hdrGain = 1;
+    if (s.hdrGamma === undefined) s.hdrGamma = 1;
     if (!local) saver.apply(s); else saver.apply({ ...s, videoUrl: urlFor(s.activeVideo) });
     modesEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.val === s.mode));
     document.querySelectorAll('.seg').forEach((seg) =>
@@ -104,6 +143,21 @@
     $('lookTitle').innerHTML = '';
     $('lookTitle').append('// look · for ', Object.assign(document.createElement('b'), { textContent: target }));
     $('lookBox').classList.toggle('locked', shuffle);
+    $('loadInSpeedRow').classList.toggle('locked', s.loadIn === 'none' && !s.look.introVideo);
+    $('hdrBox').classList.toggle('hidden', s.loadIn !== 'boxes');
+    $('liveBoxes').checked = s.liveBoxes !== false;
+    $('hdrGain').value = s.hdrGain; $('hdrGainVal').textContent = (+s.hdrGain).toFixed(2);
+    $('hdrGamma').value = s.hdrGamma; $('hdrGammaVal').textContent = (+s.hdrGamma).toFixed(2);
+    $('startTransitionRow').classList.toggle('locked', !s.look.introVideo);
+    $('rippleSpeedRow').classList.toggle('locked', s.look.intro === 'off');
+    // start animation: any converted video except the one it would lead into
+    const sel = $('introVideo');
+    if (document.activeElement !== sel) {
+      sel.innerHTML = '';
+      sel.append(new Option('None', ''));
+      for (const v of s.videos) if (v.status === 'ready' && !(s.mode === 'video' && v.file === s.activeVideo)) sel.append(new Option(v.name, v.file));
+      sel.value = s.look.introVideo && [...sel.options].some((o) => o.value === s.look.introVideo) ? s.look.introVideo : '';
+    }
     $('shuffleLookNote').classList.toggle('hidden', !shuffle);
     $('shuffleMinutes').value = s.shuffleMinutes; $('shuffleVal').textContent = s.shuffleMinutes;
     if (document.activeElement !== $('timeoutMinutes')) $('timeoutMinutes').value = s.timeoutMinutes;

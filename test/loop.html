@@ -2,7 +2,7 @@
 <body><canvas id="c"></canvas><script src="../src/engine.js"></script><script>
 // Loop test: counts frames drawn without the video (the black frame) after playback has begun.
 window.runLoopTest = (url, ms) => new Promise((resolve) => {
-  const saver = new AsciiSaver(document.getElementById('c'), { mode: 'video', videoUrl: url, colorMode: 'color', charset: 'classic', fontSize: 14, contrast: 1.2, videoFit: 'cover', fps: 60 });
+  const saver = new AsciiSaver(document.getElementById('c'), { mode: 'video', videoUrl: url, colorMode: 'color', charset: 'classic', fontSize: 14, contrast: 1.2, videoFit: 'cover', fps: 60, intro: 'off' });
   const orig = saver.r.draw.bind(saver.r);
   let started = false, black = 0, total = 0, loops = 0, lastT = 0;
   saver.r.draw = (o) => {

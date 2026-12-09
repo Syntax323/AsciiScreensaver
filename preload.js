@@ -2,6 +2,17 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('saverApi', {
   getSettings: () => ipcRenderer.invoke('get-settings'),
+  getTransition: () => ipcRenderer.invoke('get-transition'),
+  transitionReady: () => ipcRenderer.send('transition-ready'),
+  waitStartOut: () => ipcRenderer.invoke('wait-start-out'),
+  getOverlayInfo: () => ipcRenderer.invoke('get-overlay-info'),
+  overlayReady: () => ipcRenderer.send('overlay-ready'),
+  overlayCovered: () => ipcRenderer.send('overlay-covered'),
+  overlayOut: (layout) => ipcRenderer.send('overlay-out', layout),
+  overlayLog: (msg) => ipcRenderer.send('overlay-log', msg),
+  onOverlayGo: (cb) => ipcRenderer.on('overlay-go', () => cb()),
+  overlaySnapshot: () => ipcRenderer.invoke('overlay-snapshot'),
+  openLog: () => ipcRenderer.send('open-log'),
   setSettings: (patch) => ipcRenderer.invoke('set-settings', patch),
   addVideos: () => ipcRenderer.invoke('add-videos'),
   importFiles: (files) => ipcRenderer.invoke('import-paths', Array.from(files).map(f => webUtils.getPathForFile(f))),

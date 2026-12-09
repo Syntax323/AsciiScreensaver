@@ -1,0 +1,13 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#123;overflow:hidden}</style></head>
+<body><script src="../src/transition.js"></script><script>
+// Box load-in fed by a playing <video> standing in for the live desktop capture.
+window.run = async (url) => {
+  const v = document.createElement('video'); v.muted = true; v.src = url; v.loop = true;
+  Object.assign(v.style, { position: 'fixed', width: '2px', height: '2px', opacity: '0' });
+  document.body.appendChild(v); await v.play();
+  window.bt = new BoxTransition(document.body, { live: v, clearOutside: true, holdAtOut: true, waitForGo: true,
+    shape: { weights: [1, 1.4, 0.7, 1.2, 0.9, 1.1, 1.3, 0.8, 1, 1.5, 0.6, 1, 1.2, 0.9, 1.1, 1], seed: 4 } });
+  setTimeout(() => bt.go(), 200);
+  return true;
+};
+</script></body></html>

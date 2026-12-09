@@ -1,5 +1,5 @@
 // ASCII Saver - main process: tray icon, settings, idle timer, fullscreen windows.
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, screen, powerMonitor, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, screen, powerMonitor, nativeImage, shell, desktopCapturer } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -24,15 +24,24 @@ const DEFAULTS = {
   activeVideo: null,   // file path
   shuffleMinutes: 2,
   fps: 30,
+  intro: 'ripple',       // videos: start paused and coarse, ripple up to full resolution, then play
+  rippleSpeed: 1,        // ripple intro speed: 0.5 slow, 1 normal, 1.5 fast, 2 very fast
+  introVideo: null,      // a video (file) to play once before the main video/mode
   lastVideoFolder: null, // where the Add videos dialog opens next time
   hideWindows: true,     // minimize all windows (like Show Desktop) while the saver runs
-  fadeSeconds: 1.5,      // fade-in time, 0 = off
+  loadIn: 'fade',        // 'none' | 'fade' | 'boxes' (desktop snapshot breaks into boxes, glitches, reveals the saver)
+  loadInSpeed: 1,        // speed of every load-in animation: 0.5 slow ... 2 very fast (fade is 1.5 s at 1)
+  liveBoxes: true,       // box load-in over the live desktop (false: over a screenshot)
+  hdrGamma: 1,           // box load-in on HDR monitors: snapshot contrast (gamma) ...
+  hdrGain: 1,            // ... and brightness, to match what the HDR desktop looked like
+  startTransition: 'cut', // after a start animation: 'cut' | 'fade' | 'boxes'
   skipFullscreen: true,  // don't start while a fullscreen app/video/game is up
   showNowPlaying: true,  // album art + title widget while music plays
   animateMonitors: 'all', // 'all' | 'primary' (other monitors stay black)
   renderScale: 1,          // 1 = full resolution, 0.5 = half (chunky pixels)
   lowLatencyCanvas: true,  // Chromium low-latency canvas path (skips a compositor copy)
-  previewHidden: false,  // settings window: preview pane hidden (and not rendering)
+  previewHidden: false,
+  collapsed: [],           // settings sections the user has folded away  // settings window: preview pane hidden (and not rendering)
   profiles: {},          // per-video / per-mode look: { 'video:<file>' | 'mode:<name>': { colorMode, charset, ... } }
   openAtLogin: false,
 };
@@ -40,7 +49,7 @@ const DEFAULTS = {
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 
 // Look settings are kept per video and per mode (see profiles above).
-const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps'];
+const LOOK_KEYS = ['colorMode', 'charset', 'fontSize', 'contrast', 'videoFit', 'fps', 'intro', 'introVideo', 'rippleSpeed', 'startTransition'];
 function profileKey(s) {
   return s.mode === 'video' ? (s.activeVideo ? 'video:' + s.activeVideo : 'mode:mystify') : 'mode:' + s.mode;
 }
@@ -54,6 +63,25 @@ let settings = { ...DEFAULTS };
 let tray = null;
 let settingsWin = null;
 let saverWins = [];
+let overlayWins = [];     // live box load-in: transparent windows over the running desktop
+let overlayLog = [];
+let overlayShape = null;  // box proportions shared by every monitor
+let overlaysStarted = false, handOverTimer = null;
+
+// Start every monitor's boxes together, once all are ready (or after a time limit).
+function overlaysGo(force) {
+  const live = overlayWins.filter(o => !o.isDestroyed());
+  if (overlaysStarted || !live.length || (!force && !live.every(o => o.ready))) return;
+  overlaysStarted = true;
+  for (const o of live) { showOverlay(o); o.webContents.send('overlay-go'); }
+}
+// Hand every monitor over to the screensaver together, once all have reached the glitch.
+function overlaysHandOver(force) {
+  const live = overlayWins.filter(o => !o.isDestroyed());
+  if (!force && !live.every(o => o.outLayout !== undefined)) return;
+  clearTimeout(handOverTimer);
+  for (const o of live) overlayHandOver(o, o.outLayout || null);
+}
 let saverShownAt = 0;
 let activityStreak = 0;
 let lastIdle = 0;
@@ -66,8 +94,15 @@ const settingsFile = () => path.join(userDir(), 'settings.json');
 const videoDir = () => path.join(userDir(), 'videos');
 
 function loadSettings() {
-  try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; }
-  catch { settings = { ...DEFAULTS }; }
+  let raw = {};
+  try { raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch {}
+  settings = { ...DEFAULTS, ...raw };
+  // the old "Fade in" timer becomes Load-in None / speed
+  if ('fadeSeconds' in raw) {
+    if (Number(raw.fadeSeconds) === 0 && settings.loadIn === 'fade') settings.loadIn = 'none';
+    if (!('loadInSpeed' in raw)) settings.loadInSpeed = Number(raw.fadeSeconds) >= 3 ? 0.5 : 1;
+    delete settings.fadeSeconds;
+  }
   // Ready clips must exist; unfinished conversions are retried; clips from v1
   // (full-size copies without a status) get converted once.
   settings.videos = (settings.videos || []).filter(v => {
@@ -244,19 +279,129 @@ async function unlayer(w) {
 function notifySaverActive(on) {
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('saver-active', on);
 }
+// Windows reports HDR monitors with a linear / scRGB / PQ colour space.
+// (wide-colour 10-bit monitors count too: an HDR monitor can report P3 at 10 bits)
+function isHdr(d) {
+  const cs = String(d.colorSpace || '');
+  return /HDR|PQ|LINEAR|SCRGB|HLG/i.test(cs) || (/P3|BT2020/i.test(cs) && (d.depthPerComponent || 8) >= 10);
+}
+
+// Capture source id of every monitor (live box load-in), keyed by display id.
+async function screenSources() {
+  const out = {};
+  try {
+    const ds = screen.getAllDisplays();
+    const s = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    s.forEach((x, i) => { const id = x.display_id || (s.length === ds.length ? String(ds[i].id) : ''); if (id) out[id] = x.id; });
+  } catch {}
+  return out;
+}
+
+/* Live box load-in: a transparent, click-through window over one monitor that draws the
+ * boxes over the running desktop. Kept out of screen captures so the live capture inside
+ * the boxes doesn't see the boxes themselves. */
+function createOverlay(d, sourceId, saverWin) {
+  const b = d.bounds;
+  const o = new BrowserWindow({
+    x: Math.round(b.x + b.width / 2 - 50), y: Math.round(b.y + b.height / 2 - 50), width: 100, height: 100,
+    frame: false, show: false, transparent: true, hasShadow: false, thickFrame: false,
+    skipTaskbar: true, resizable: false, movable: false, focusable: false, minimizable: false,
+    alwaysOnTop: true, fullscreenable: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
+  });
+  o.setAlwaysOnTop(true, 'screen-saver');
+  o.setIgnoreMouseEvents(true);
+  o.setContentProtection(true);      // excluded from capture (Windows 10 2004+)
+  o.displayBounds = b;
+  o.displayId = d.id;
+  // live capture only where it's needed: HDR monitors (a screenshot can't match them);
+  // SDR monitors fill the boxes from a quick screenshot, which matches them exactly
+  o.overlayInfo = { sourceId: isHdr(d) ? sourceId : null, useSnapshot: !isHdr(d), shape: overlayShape, width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor),
+    speed: Number(settings.loadInSpeed) || 1, correction: isHdr(d) ? [Number(settings.hdrGamma) || 1, Number(settings.hdrGain) || 1] : [1, 1] };
+  o.saverWin = saverWin;
+  saverWin.overlay = o;
+  o.loadFile(path.join(__dirname, 'src', 'overlay.html'));
+  o.once('ready-to-show', () => placeOn(o, b));
+  setTimeout(() => overlaysGo(true), 5000);      // a capture slow to start: start everyone anyway
+  o.on('closed', () => { overlayWins = overlayWins.filter(x => x !== o); });
+  overlayWins.push(o);
+}
+function showOverlay(o) {
+  if (o.isDestroyed() || o.shownOnce) return;
+  o.shownOnce = true;
+  setTimeout(() => overlayHandOver(o, null), 12000);   // never stall: hand over even if the overlay never finishes
+  placeOn(o, o.displayBounds);
+  o.showInactive();                  // don't take focus from what you were doing
+  placeOn(o, o.displayBounds);
+}
+function overlayHandOver(o, layout) {
+  const w = o.saverWin;
+  if (!w || w.isDestroyed() || w.startOutLayout !== undefined) return;
+  w.startOutLayout = layout || null;
+  if (w.startOutResolve) w.startOutResolve(w.startOutLayout);
+}
+
+// Quick screenshot of one monitor (live load-in fallback): JPEG at its own size.
+async function captureOne(displayId) {
+  try {
+    const d = screen.getAllDisplays().find(x => x.id === displayId);
+    if (!d) return null;
+    const size = { width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) };
+    const s = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+    const src = s.find(x => x.display_id === String(displayId)) || (s.length === 1 ? s[0] : null);
+    return src && !src.thumbnail.isEmpty() ? 'data:image/jpeg;base64,' + src.thumbnail.toJPEG(92).toString('base64') : null;
+  } catch { return null; }
+}
+
+// Snapshot every monitor (for the box load-in), keyed by display id. Taken before any
+// windows are hidden, so it shows the desktop exactly as it was.
+async function captureScreens() {
+  const out = {};
+  try {
+    const ds = screen.getAllDisplays();
+    const size = { width: Math.max(...ds.map(d => Math.round(d.size.width * d.scaleFactor))),
+                   height: Math.max(...ds.map(d => Math.round(d.size.height * d.scaleFactor))) };
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+    sources.forEach((s, i) => {
+      const id = s.display_id || (sources.length === ds.length ? String(ds[i].id) : '');
+      if (!id || s.thumbnail.isEmpty()) return;
+      const d = ds.find(x => String(x.id) === id);
+      let img = s.thumbnail;
+      if (d) {   // exact physical resolution of that monitor, lossless
+        const W = Math.round(d.size.width * d.scaleFactor), H = Math.round(d.size.height * d.scaleFactor);
+        const sz = img.getSize();
+        if (sz.width !== W || sz.height !== H) img = img.resize({ width: W, height: H, quality: 'best' });
+      }
+      out[id] = img.toDataURL();   // PNG
+    });
+  } catch {}
+  return out;
+}
+
 async function showSaver() {
   if (saverWins.length || starting) return;
   starting = true;
   cancelStart = false;
   notifySaverActive(true);
-  if (settings.hideWindows && process.platform === 'win32') {
+  const boxes = settings.loadIn === 'boxes';
+  const live = boxes && settings.liveBoxes !== false;
+  overlayLog = [];
+  overlaysStarted = false;
+  clearTimeout(handOverTimer);
+  overlayShape = { weights: Array.from({ length: 16 }, () => 0.55 + Math.random() * 1.05),
+    chunk: Array.from({ length: 24 }, (_, i) => (i % 2 ? 2 + Math.floor(Math.random() * 4) : 3 + Math.floor(Math.random() * 6))),
+    seed: Math.random() * 100 };
+  const shots = boxes && !live ? await captureScreens() : {};
+  const sources = live ? await screenSources() : {};
+  // With the box load-in the windows are minimized afterwards, hidden behind the snapshot.
+  if (!boxes && settings.hideWindows && process.platform === 'win32') {
     await shellWindows('MinimizeAll');
     minimizedByUs = true;
     await new Promise(r => setTimeout(r, 350));   // let the minimize animations settle
   }
   starting = false;
   if (cancelStart) { cancelStart = false; restoreWindows(); notifySaverActive(false); return; }
-  const fadeMs = Math.max(0, Number(settings.fadeSeconds) || 0) * 1000;
+  const speed = Number(settings.loadInSpeed) || 1;
   saverShownAt = Date.now();
   placementLogged = false;
   activityStreak = 0;
@@ -264,12 +409,16 @@ async function showSaver() {
   const leftmost = displays.reduce((a, d) => (d.bounds.x < a.bounds.x || (d.bounds.x === a.bounds.x && d.bounds.y > a.bounds.y)) ? d : a, displays[0]);
   for (const d of displays) {
     const b = d.bounds;
+    const hdr = isHdr(d);
+    // window fade: the Fade load-in; with boxes only a quick blend on HDR monitors, where
+    // the snapshot can't match the live HDR desktop exactly
+    const fadeMs = boxes ? (hdr && !live ? Math.round(200 / speed) : 0) : settings.loadIn === 'fade' ? Math.round(1500 / speed) : 0;
     // Start small in the middle of the target monitor so Windows gives the window
     // that monitor's scaling (DPI) from the start; it is sized to cover it below.
     const w = new BrowserWindow({
       x: Math.round(b.x + b.width / 2 - 50), y: Math.round(b.y + b.height / 2 - 50), width: 100, height: 100,
       frame: false, show: false, backgroundColor: '#000000', hasShadow: false, thickFrame: false,
-      skipTaskbar: true, resizable: false, movable: false, focusable: true,
+      skipTaskbar: true, resizable: false, movable: false, focusable: true, minimizable: false,
       alwaysOnTop: true, fullscreenable: false,
       ...(fadeMs ? { opacity: 0 } : {}),   // no opacity at all without a fade: keeps the window non-layered
       webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
@@ -278,16 +427,31 @@ async function showSaver() {
     w.setMenuBarVisibility(false);
     const black = settings.animateMonitors === 'primary' && d.id !== screen.getPrimaryDisplay().id;
     w.loadFile(path.join(__dirname, 'src', 'saver.html'), black ? { query: { static: '1' } } : undefined);
-    w.once('ready-to-show', () => {
-      placeOn(w, b);
+    const reveal = () => {
+      if (w.isDestroyed() || w.revealed) return;
+      w.revealed = true;
       w.show();
       placeOn(w, b);                                   // again once shown: Windows may rescale on the move
       if (d.id === screen.getPrimaryDisplay().id) w.focus();
       if (fadeMs) fadeIn(w, fadeMs);
       setTimeout(() => { placeOn(w, b); logPlacement(); if (!fadeMs) unlayer(w); }, 400);
+      if (boxes && saverWins.every(x => x.isDestroyed() || x.revealed)) minimizeBehind();
+      if (w.overlay) {                                 // live load-in: the overlay has been taken over
+        const o = w.overlay;
+        setTimeout(() => { if (!o.isDestroyed()) o.destroy(); }, 60);
+      }
+    };
+    w.once('ready-to-show', () => {
+      placeOn(w, b);
+      // box load-in: stay hidden until the snapshot is on screen (no black flash), max 3 s
+      if (!boxes || w.transitionShown) reveal();
+      else { w.revealWhenReady = reveal; setTimeout(reveal, live ? 20000 : 3000); }
     });
-    w.displayInfo = { id: d.id, bounds: b, scaleFactor: d.scaleFactor };
+    w.displayInfo = { id: d.id, bounds: b, scaleFactor: d.scaleFactor, hdr, colorSpace: d.colorSpace, depth: d.depthPerComponent };
     w.isLeftmost = d.id === leftmost.id;
+    w.transitionImage = boxes && !live ? (shots[String(d.id)] || null) : undefined;
+    w.liveOut = live;
+    if (live) createOverlay(d, sources[String(d.id)] || null, w);
     w.on('closed', () => { saverWins = saverWins.filter(x => x !== w); });
     saverWins.push(w);
   }
@@ -317,9 +481,23 @@ function logPlacement() {
       const i = w.displayInfo, g = w.getBounds();
       const ok = g.x === i.bounds.x && g.y === i.bounds.y && g.width === i.bounds.width && g.height === i.bounds.height;
       lines.push(`display ${i.id} scale ${i.scaleFactor} bounds ${JSON.stringify(i.bounds)} -> window ${JSON.stringify(g)} ${ok ? 'OK' : 'MISMATCH'}${w.isLeftmost ? ' (leftmost)' : ''}`);
+      lines.push(`  colour space ${i.colorSpace || '?'}, ${i.depth || '?'} bits per channel -> ${i.hdr ? 'HDR' : 'SDR'}`);
+      if (w.liveOut) lines.push(`  load-in boxes: live desktop${w.startOutLayout ? '' : ' (hand-over timed out)'}`);
+      for (const m of overlayLog.filter(m => m.startsWith(String(i.id) + ':'))) lines.push('  ' + m.slice(m.indexOf(':') + 2));
+      if (w.transitionImage !== undefined) lines.push(`  load-in boxes: snapshot ${w.transitionImage ? Math.round(w.transitionImage.length / 1024) + ' KB' : 'missing (shows black)'}`);
     }
     fs.writeFileSync(path.join(userDir(), 'display-log.txt'), lines.join('\n') + '\n');
   } catch {}
+}
+
+// Box load-in: minimize everything once the saver covers every monitor.
+async function minimizeBehind() {
+  if (!(settings.hideWindows && process.platform === 'win32') || minimizedByUs) return;
+  minimizedByUs = true;
+  await shellWindows('MinimizeAll');
+  if (!saverWins.length) { minimizedByUs = true; restoreWindows(); return; }   // exited meanwhile
+  const p = saverWins.find(x => !x.isDestroyed() && x.displayInfo && x.displayInfo.id === screen.getPrimaryDisplay().id);
+  if (p && p.isVisible()) p.focus();
 }
 
 function restoreWindows() {
@@ -331,8 +509,8 @@ function hideSaver() {
   if (starting) { cancelStart = true; return; }
   if (saverWins.length) notifySaverActive(false);
   stopMediaPolling();
-  const wins = saverWins;
-  saverWins = [];
+  const wins = saverWins.concat(overlayWins);
+  saverWins = []; overlayWins = [];
   for (const w of wins) if (!w.isDestroyed()) w.destroy();
   restoreWindows();
 }
@@ -347,6 +525,8 @@ function idleTick() {
     if (settings.enabled && settings.skipFullscreen && idle >= T - 15) ensureHelper();
     else if (helper && Date.now() - helperLastUse > 60000) stopHelper();
   }
+  // live load-in: the overlays don't take input, so any keyboard/mouse use exits right away
+  if (overlayWins.some(o => !o.isDestroyed() && o.shownOnce) && Date.now() - saverShownAt > 500 && idle < 0.5) { hideSaver(); lastIdle = idle; return; }
   if (saverWins.length) {
     // Backup exit path (the saver pages also exit on mouse/keys themselves):
     // input that keeps coming for ~1.5s closes the saver; a single bump of the desk doesn't.
@@ -496,7 +676,7 @@ function buildTrayMenu() {
 // ------------------------------------------------------------------ IPC
 ipcMain.handle('get-settings', () => rendererSettings());
 ipcMain.handle('set-settings', (_e, patch) => {
-  const allowed = ['enabled', 'timeoutMinutes', 'mode', 'activeVideo', 'shuffleMinutes', 'openAtLogin', 'hideWindows', 'fadeSeconds', 'skipFullscreen', 'showNowPlaying', 'previewHidden', 'animateMonitors', 'renderScale', 'lowLatencyCanvas'];
+  const allowed = ['enabled', 'timeoutMinutes', 'mode', 'activeVideo', 'shuffleMinutes', 'openAtLogin', 'hideWindows', 'loadInSpeed', 'liveBoxes', 'hdrGamma', 'hdrGain', 'skipFullscreen', 'showNowPlaying', 'previewHidden', 'collapsed', 'loadIn', 'animateMonitors', 'renderScale', 'lowLatencyCanvas'];
   const prevKey = profileKey(settings);
   const prevLook = effectiveLook(prevKey);
   for (const k of allowed) if (k in patch) settings[k] = patch[k];
@@ -531,6 +711,8 @@ ipcMain.handle('add-videos', async () => {
 ipcMain.handle('import-paths', (_e, paths) => { importVideos(paths); return rendererSettings(); });
 ipcMain.handle('remove-video', async (_e, file) => {
   delete settings.profiles['video:' + file];
+  for (const p of Object.values(settings.profiles)) if (p.introVideo === file) p.introVideo = null;
+  if (settings.introVideo === file) settings.introVideo = null;
   const v = settings.videos.find(x => x.file === file);
   if (v && v.status === 'converting') v.status = 'cancelled';   // a running job finishes, then is discarded
   settings.videos = settings.videos.filter(v => v.file !== file);
@@ -539,6 +721,60 @@ ipcMain.handle('remove-video', async (_e, file) => {
   saveSettings();
   broadcast();
   return rendererSettings();
+});
+ipcMain.handle('get-transition', (e) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (w && w.liveOut) return { liveOut: true, speed: Number(settings.loadInSpeed) || 1 };
+  if (!w || w.transitionImage === undefined) return null;
+  const hdr = !!(w.displayInfo && w.displayInfo.hdr);
+  return { image: w.transitionImage, speed: Number(settings.loadInSpeed) || 1,
+           correction: hdr ? [Number(settings.hdrGamma) || 1, Number(settings.hdrGain) || 1] : [1, 1] };
+});
+// live load-in: overlay window <-> screensaver window hand-over
+const overlayOf = (e) => { const o = BrowserWindow.fromWebContents(e.sender); return o && o.saverWin ? o : null; };
+ipcMain.handle('get-overlay-info', (e) => { const o = overlayOf(e); return o ? o.overlayInfo : null; });
+ipcMain.on('overlay-ready', (e) => {
+  const o = overlayOf(e);
+  if (!o) return;
+  o.ready = true;
+  if (overlaysStarted) { showOverlay(o); o.webContents.send('overlay-go'); }   // late: join in now
+  else overlaysGo(false);
+});
+ipcMain.on('overlay-covered', (e) => {
+  const o = overlayOf(e);
+  if (!o) return;
+  o.covered = true;
+  if (overlayWins.every(x => x.isDestroyed() || x.covered)) minimizeBehind();   // hidden behind the boxes
+});
+ipcMain.on('overlay-out', (e, layout) => {
+  const o = overlayOf(e);
+  if (!o) return;
+  o.outLayout = layout;
+  if (!handOverTimer) handOverTimer = setTimeout(() => overlaysHandOver(true), 2500);   // don't wait forever on a slow monitor
+  overlaysHandOver(false);
+});
+ipcMain.handle('overlay-snapshot', async (e) => {      // live capture failed: use a screenshot instead
+  const o = overlayOf(e);
+  if (!o) return null;
+  return captureOne(o.displayId);
+});
+ipcMain.on('open-log', () => {
+  const f = path.join(userDir(), 'display-log.txt');
+  if (!fs.existsSync(f)) fs.writeFileSync(f, 'No screensaver start logged yet. Use "Test fullscreen now", then open this again.\n');
+  shell.openPath(f);
+});
+ipcMain.on('overlay-log', (e, msg) => { const o = overlayOf(e); if (o) overlayLog.push(`${o.displayId}: ${String(msg).slice(0, 200)}`); });
+ipcMain.handle('wait-start-out', (e) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (!w) return null;
+  if (w.startOutLayout !== undefined) return w.startOutLayout;
+  return new Promise((resolve) => { w.startOutResolve = resolve; });
+});
+ipcMain.on('transition-ready', (e) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (!w) return;
+  w.transitionShown = true;
+  if (w.revealWhenReady) w.revealWhenReady();
 });
 ipcMain.on('test-saver', () => setTimeout(showSaver, 300));
 ipcMain.on('exit-saver', hideSaver);

@@ -8,6 +8,7 @@
     ['plasma', 'Plasma', 'demoscene waves'],
     ['starfield', 'Starfield', 'warp speed'],
     ['fire', 'Fire', 'classic flame effect'],
+    ['pipes', 'Pipes', '3D pipes, like old Windows'],
     ['shuffle', 'Shuffle', 'rotate procedurals'],
   ];
 

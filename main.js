@@ -1,9 +1,10 @@
 // ASCII Saver - main process: tray icon, settings, idle timer, fullscreen windows.
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, screen, powerMonitor, nativeImage, shell, desktopCapturer } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, screen, powerMonitor, nativeImage, shell, desktopCapturer, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 
 // Bundled ffmpeg (inside the packaged app it lives in app.asar.unpacked).
 function ffmpegPath() {
@@ -48,6 +49,7 @@ const DEFAULTS = {
   collapsed: [],           // settings sections the user has folded away  // settings window: preview pane hidden (and not rendering)
   profiles: {},          // per-video / per-mode look: { 'video:<file>' | 'mode:<name>': { colorMode, charset, ... } }
   openAtLogin: false,
+  autoUpdate: true,      // install new GitHub releases automatically
 };
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
@@ -498,7 +500,7 @@ function logPlacement() {
   if (saverWins.some(w => !w.isDestroyed() && !w.isVisible())) return;   // wait for all
   placementLogged = true;
   try {
-    const lines = [`ASCII Saver ${app.getVersion()} - ${new Date().toISOString()}`];
+    const lines = [`ASCII Saver ${APP_VERSION} - ${new Date().toISOString()}`];
     if (holdNotes.length) { lines.push('before starting:', ...holdNotes.slice(-5).map(n => '  ' + n)); holdNotes = []; }
     for (const w of saverWins) {
       if (w.isDestroyed()) continue;
@@ -807,6 +809,7 @@ function buildTrayMenu() {
         saveSettings(); broadcast();
       } },
     { type: 'separator' },
+    { label: updateMenuLabel(), click: () => checkForUpdates(true), enabled: !['checking', 'downloading', 'installing'].includes(update.state) },
     { label: 'Quit ASCII Saver', click: () => { app.isQuitting = true; app.quit(); } },
   ]));
   tray.setToolTip(settings.enabled ? `ASCII Saver: on (${settings.timeoutMinutes} min)` : 'ASCII Saver: paused');
@@ -815,7 +818,7 @@ function buildTrayMenu() {
 // ------------------------------------------------------------------ IPC
 ipcMain.handle('get-settings', () => rendererSettings());
 ipcMain.handle('set-settings', (_e, patch) => {
-  const allowed = ['enabled', 'timeoutMinutes', 'mode', 'activeVideo', 'shuffleMinutes', 'openAtLogin', 'hideWindows', 'loadInSpeed', 'exitAnim', 'exitSpeed', 'liveBoxes', 'hdrGamma', 'hdrGain', 'skipFullscreen', 'showNowPlaying', 'previewHidden', 'collapsed', 'loadIn', 'animateMonitors', 'renderScale', 'lowLatencyCanvas'];
+  const allowed = ['enabled', 'timeoutMinutes', 'mode', 'activeVideo', 'shuffleMinutes', 'openAtLogin', 'hideWindows', 'loadInSpeed', 'exitAnim', 'exitSpeed', 'liveBoxes', 'hdrGamma', 'hdrGain', 'skipFullscreen', 'showNowPlaying', 'previewHidden', 'collapsed', 'loadIn', 'animateMonitors', 'renderScale', 'lowLatencyCanvas', 'autoUpdate'];
   const prevKey = profileKey(settings);
   const prevLook = effectiveLook(prevKey);
   for (const k of allowed) if (k in patch) settings[k] = patch[k];
@@ -933,6 +936,167 @@ ipcMain.on('exit-done', (e) => {
 });
 ipcMain.on('open-videos-folder', () => { fs.mkdirSync(videoDir(), { recursive: true }); shell.openPath(videoDir()); });
 
+// ------------------------------------------------------------------ plugins
+// Extra modes: .js files in the plugins folder (or <folder>/plugin.js), loaded by the saver
+// and settings pages. The folder starts with the template and a short how-to.
+const pluginDir = () => path.join(userDir(), 'plugins');
+function ensurePluginDir() {
+  const dir = pluginDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const tpl = path.join(__dirname, 'plugin-template');
+  const copy = (from, to) => { try { if (!fs.existsSync(path.join(dir, to))) fs.copyFileSync(path.join(tpl, from), path.join(dir, to)); } catch {} };
+  copy('example-plugin.js', '_template.js.txt');    // .txt: not loaded until it's copied and renamed
+  copy('README.md', 'README.txt');
+  return dir;
+}
+function listPlugins() {
+  const dir = ensurePluginDir(), out = [];
+  let names = [];
+  try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  names.sort((a, b) => a.name.localeCompare(b.name));
+  for (const e of names) {
+    if (e.name.startsWith('_') || e.name.startsWith('.')) continue;          // _name: switched off
+    let file = null;
+    if (e.isFile() && e.name.toLowerCase().endsWith('.js')) file = path.join(dir, e.name);
+    else if (e.isDirectory() && fs.existsSync(path.join(dir, e.name, 'plugin.js'))) file = path.join(dir, e.name, 'plugin.js');
+    if (!file) continue;
+    // the file's change time in the URL: an edited plugin is never served from cache
+    let v = 0; try { v = Math.round(fs.statSync(file).mtimeMs); } catch {}
+    out.push({ name: e.name, url: pathToFileURL(file).href + '?v=' + v });
+  }
+  return out;
+}
+ipcMain.handle('get-plugins', () => listPlugins());
+
+// ------------------------------------------------------------------ updates
+// New versions come from the GitHub Releases of the repo (the workflow publishes one per
+// version). A newer release is downloaded, checked, and installed while the screensaver
+// isn't running: a small PowerShell script waits for the app to close, copies the new files
+// over this install and starts it again.
+const UPDATE_REPO = 'Syntax323/AsciiScreensaver';
+const UPDATE_API = process.env.ASCII_SAVER_UPDATE_API || `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
+const UPDATE_TEST = !!process.env.ASCII_SAVER_UPDATE_TEST;    // tests: allow unpackaged, don't really install
+const APP_VERSION = (() => { try { return require('./package.json').version; } catch { return app.getVersion(); } })();
+let update = { state: 'idle', current: APP_VERSION, latest: null, progress: 0, message: '', checkedAt: 0 };
+let updateTimer = null, updateZip = null;
+
+function cmpVersion(a, b) {
+  const pa = String(a).replace(/^v/i, '').split(/[.-]/).map(n => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split(/[.-]/).map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return Math.sign(d); }
+  return 0;
+}
+function setUpdate(patch) {
+  update = { ...update, ...patch };
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('update-status', update);
+  if (patch.state && tray) buildTrayMenu();
+  if (patch.state && ['up-to-date', 'ready', 'error', 'installing'].includes(patch.state)) {
+    try { appendLog(`${new Date().toISOString()} update: ${patch.state}${update.latest ? ' (latest ' + update.latest + ')' : ''}${update.message ? ': ' + update.message : ''}`); } catch {}
+  }
+}
+function updateMenuLabel() {
+  switch (update.state) {
+    case 'checking': return 'Checking for updates…';
+    case 'downloading': return `Downloading v${update.latest}… ${Math.round(update.progress * 100)}%`;
+    case 'ready': return `Update v${update.latest} ready (installs when the screensaver isn't running)`;
+    case 'installing': return 'Installing update…';
+    default: return 'Check for updates';
+  }
+}
+async function checkForUpdates(manual) {
+  if (['checking', 'downloading', 'installing'].includes(update.state)) return update;
+  if (update.state === 'ready') { installWhenIdle(); return update; }
+  if (!app.isPackaged && !UPDATE_TEST) { setUpdate({ state: 'dev', message: 'running from source: updates only apply to the built app' }); return update; }
+  setUpdate({ state: 'checking', message: '' });
+  try {
+    const res = await net.fetch(UPDATE_API, { headers: { 'User-Agent': 'ASCII-Saver-updater', Accept: 'application/vnd.github+json' } });
+    if (res.status === 404) throw new Error('no releases found on GitHub yet');
+    if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+    const rel = await res.json();
+    const latest = String(rel.tag_name || '').replace(/^v/i, '');
+    if (!latest) throw new Error('the latest release has no version tag');
+    if (cmpVersion(latest, update.current) <= 0) { setUpdate({ state: 'up-to-date', latest, checkedAt: Date.now() }); return update; }
+    const asset = (rel.assets || []).find(a => /^ASCII-Saver-win64-v.*\.zip$/i.test(a.name));
+    if (!asset) throw new Error(`release v${latest} has no zip to download`);
+    setUpdate({ state: 'downloading', latest, progress: 0, checkedAt: Date.now() });
+    updateZip = await downloadUpdate(asset, latest);
+    setUpdate({ state: 'ready', progress: 1 });
+    installWhenIdle();
+  } catch (e) {
+    setUpdate({ state: 'error', message: (e && e.message) || String(e), checkedAt: Date.now() });
+  }
+  return update;
+}
+async function downloadUpdate(asset, version) {
+  const dir = path.join(app.getPath('temp'), `ascii-saver-update-${version}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, asset.name);
+  const res = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'ASCII-Saver-updater', Accept: 'application/octet-stream' } });
+  if (!res.ok || !res.body) throw new Error(`download failed (${res.status})`);
+  const total = Number(asset.size) || Number(res.headers.get('content-length')) || 0;
+  const hash = crypto.createHash('sha256');
+  const out = fs.createWriteStream(file);
+  const reader = res.body.getReader();
+  let got = 0, lastSent = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      hash.update(buf);
+      got += buf.length;
+      if (!out.write(buf)) await new Promise(r => out.once('drain', r));
+      if (total && Date.now() - lastSent > 400) { lastSent = Date.now(); setUpdate({ progress: Math.min(1, got / total) }); }
+    }
+  } finally { await new Promise(r => out.end(r)); }
+  if (total && got !== total) throw new Error(`download incomplete (${got} of ${total} bytes)`);
+  // GitHub publishes a SHA-256 for release files: when it's there, the download has to match it
+  const want = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest || '');
+  if (want && want[1].toLowerCase() !== hash.digest('hex')) throw new Error('the download is damaged (checksum mismatch)');
+  return { file, version, dir };
+}
+function installWhenIdle() {
+  if (!updateZip || update.state === 'installing') return;
+  clearTimeout(updateTimer);
+  // not while the screensaver is up or about to start: try again shortly
+  if (saverWins.length || starting || exiting) { updateTimer = setTimeout(installWhenIdle, 30000); return; }
+  setUpdate({ state: 'installing' });
+  if (UPDATE_TEST) { appendLog(`${new Date().toISOString()} update: (test) would install ${updateZip.file}`); return; }
+  try {
+    const script = fs.readFileSync(path.join(__dirname, 'helpers', 'update.ps1'), 'utf8');
+    const ps1 = path.join(updateZip.dir, 'update.ps1');           // run from temp: the install folder gets replaced
+    fs.writeFileSync(ps1, '﻿' + script, 'utf8');
+    const installDir = path.dirname(process.execPath);
+    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ps1,
+      '-Zip', updateZip.file, '-Dest', installDir, '-WaitPid', String(process.pid), '-Exe', process.execPath,
+      '-Log', path.join(userDir(), 'display-log.txt'), '-Version', 'v' + updateZip.version],
+      { detached: true, stdio: 'ignore', windowsHide: true });
+    p.unref();
+    setTimeout(() => { app.isQuitting = true; app.quit(); }, 300);
+  } catch (e) {
+    setUpdate({ state: 'error', message: `couldn't start the installer: ${e.message}` });
+  }
+}
+function scheduleUpdateChecks() {
+  // first check shortly after start, then every 6 hours (only while automatic updates are on)
+  // the last install failed (see the log): don't keep retrying by itself; "Check for updates" still works
+  if (process.argv.includes('--update-failed')) {
+    setUpdate({ state: 'error', message: "the last update couldn't be installed, see Show log" });
+    return;
+  }
+  setTimeout(() => { if (settings.autoUpdate !== false) checkForUpdates(false); }, 20000);
+  setInterval(() => { if (settings.autoUpdate !== false && update.state !== 'ready') checkForUpdates(false); }, 6 * 3600 * 1000);
+  // leftovers from an earlier update
+  try {
+    for (const n of fs.readdirSync(app.getPath('temp'))) {
+      if (n.startsWith('ascii-saver-update-') && !n.endsWith(APP_VERSION)) fs.rmSync(path.join(app.getPath('temp'), n), { recursive: true, force: true });
+    }
+  } catch {}
+}
+ipcMain.handle('get-update-status', () => update);
+ipcMain.handle('check-for-updates', () => checkForUpdates(true));
+ipcMain.on('open-plugins-folder', () => shell.openPath(ensurePluginDir()));
+
 // ------------------------------------------------------------------ app lifecycle
 app.on('second-instance', openSettings);
 app.on('window-all-closed', (e) => { /* keep running in the tray */ });
@@ -954,4 +1118,10 @@ app.whenReady().then(() => {
 
   if (process.argv.includes('--saver-now')) setTimeout(showSaver, 500);
   else if (firstRun || !process.argv.includes('--hidden')) openSettings();
+
+  ensurePluginDir();
+  scheduleUpdateChecks();
+  if (process.argv.includes('--updated') && tray.displayBalloon) {
+    try { tray.displayBalloon({ title: 'ASCII Saver updated', content: `Now on version ${APP_VERSION}.`, iconType: 'info' }); } catch {}
+  }
 });

@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; media-src file: blob:; img-src 'self' data: file:; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; media-src file: blob:; img-src 'self' data: file:; script-src 'self' file:; style-src 'self' 'unsafe-inline'">
 <title>ASCII Saver</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
@@ -8,6 +8,13 @@
 </style></head>
 <body><canvas id="c"></canvas>
 <script src="engine.js"></script>
+<script src="scenes/mystify.js"></script>
+<script src="scenes/rain.js"></script>
+<script src="scenes/plasma.js"></script>
+<script src="scenes/starfield.js"></script>
+<script src="scenes/fire.js"></script>
+<script src="scenes/pipes.js"></script>
+<script src="plugins.js"></script>
 <script src="nowplaying.js"></script>
 <script src="transition.js"></script>
 <script src="saver.js"></script>

@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; media-src file: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; media-src file: blob:; script-src 'self' file:; style-src 'self' 'unsafe-inline'">
 <title>ASCII Saver</title>
 <link rel="stylesheet" href="settings.css">
 </head>
@@ -18,6 +18,12 @@
   <section class="controls">
     <h2>// mode</h2>
     <div class="modes" id="modes"></div>
+    <div class="pluginBar">
+      <button class="ghost" id="openPlugins">Open plugins folder</button>
+      <button class="ghost" id="reloadPlugins">Reload plugins</button>
+      <span class="hint" id="pluginInfo"></span>
+    </div>
+    <p class="hint warn hidden" id="pluginErrors"></p>
 
     <div id="videoBox" class="box">
       <h2>// videos</h2>
@@ -175,6 +181,13 @@
     <div class="row">
       <label><input type="checkbox" id="openAtLogin"> Run when Windows starts</label>
     </div>
+    <div class="row">
+      <label><input type="checkbox" id="autoUpdate"> Update automatically from GitHub</label>
+    </div>
+    <div class="pluginBar">
+      <button class="ghost" id="checkUpdates">Check for updates</button>
+      <span class="hint" id="updateStatus"></span>
+    </div>
     <button class="primary" id="test">▶ Test fullscreen now</button>
     <p class="hint">Move the mouse or press any key to exit. Closing this window keeps ASCII Saver running in the system tray.</p>
     <button class="ghost" id="showLog">Show log</button>
@@ -186,6 +199,13 @@
   </section>
 </main>
 <script src="engine.js"></script>
+<script src="scenes/mystify.js"></script>
+<script src="scenes/rain.js"></script>
+<script src="scenes/plasma.js"></script>
+<script src="scenes/starfield.js"></script>
+<script src="scenes/fire.js"></script>
+<script src="scenes/pipes.js"></script>
+<script src="plugins.js"></script>
 <script src="transition.js"></script>
 <script src="settings.js"></script>
 </body></html>

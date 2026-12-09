@@ -2,6 +2,7 @@
   const api = window.saverApi;
   const canvas = document.getElementById('c');
   const settings = await api.getSettings();
+  await window.loadAsciiPlugins();                 // modes from the plugins folder
   // "static" = a monitor that stays plain black (Animate: main monitor only). Nothing is
   // rendered, so it costs next to nothing; the now-playing widget can still appear.
   const isStatic = new URLSearchParams(location.search).get('static') === '1';

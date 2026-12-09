@@ -1,14 +1,11 @@
 (async () => {
   const api = window.saverApi;
   const $ = (id) => document.getElementById(id);
+  // modes: video, then every registered procedural (built-in first, then plugins), then shuffle
+  const plugins = await window.loadAsciiPlugins();
   const MODES = [
     ['video', 'Video', 'your clips in ASCII'],
-    ['mystify', 'Mystify', 'fading blades of color'],
-    ['rain', 'Digital rain', 'falling characters'],
-    ['plasma', 'Plasma', 'demoscene waves'],
-    ['starfield', 'Starfield', 'warp speed'],
-    ['fire', 'Fire', 'classic flame effect'],
-    ['pipes', 'Pipes', '3D pipes, like old Windows'],
+    ...AsciiSaverAPI.scenes().map((d) => [d.id, d.name, d.description, d.plugin]),
     ['shuffle', 'Shuffle', 'rotate procedurals'],
   ];
 
@@ -45,12 +42,25 @@
 
   // mode buttons
   const modesEl = $('modes');
-  for (const [key, name, desc] of MODES) {
+  const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  for (const [key, name, desc, plugin] of MODES) {
     const b = document.createElement('button');
     b.dataset.val = key;
-    b.innerHTML = `${name}<small>${desc}</small>`;
+    b.innerHTML = `${esc(name)}${plugin ? '<span class="tag">plugin</span>' : ''}<small>${esc(desc || '')}</small>`;
+    if (plugin) b.title = `From the plugins folder: ${plugin}`;
     b.onclick = () => set({ mode: key });
     modesEl.appendChild(b);
+  }
+  // plugins
+  $('openPlugins').onclick = () => api.openPluginsFolder();
+  $('reloadPlugins').onclick = () => location.reload();
+  const nPlug = AsciiSaverAPI.scenes().filter((d) => d.plugin).length;
+  $('pluginInfo').textContent = plugins.length
+    ? `${nPlug} plugin mode${nPlug === 1 ? '' : 's'} from ${plugins.length} file${plugins.length === 1 ? '' : 's'}`
+    : 'no plugins yet: the folder has a template to start from';
+  if (AsciiSaverAPI.errors.length) {
+    $('pluginErrors').textContent = 'Some plugins could not load:\n' + AsciiSaverAPI.errors.join('\n');
+    $('pluginErrors').classList.remove('hidden');
   }
   // segmented buttons
   document.querySelectorAll('.seg').forEach((seg) => {
@@ -67,6 +77,26 @@
   $('hideWindows').onchange = (e) => set({ hideWindows: e.target.checked });
   $('skipFullscreen').onchange = (e) => set({ skipFullscreen: e.target.checked });
   $('showNowPlaying').onchange = (e) => set({ showNowPlaying: e.target.checked });
+  $('autoUpdate').onchange = (e) => set({ autoUpdate: e.target.checked });
+  // updates: what the app is doing about new versions on GitHub
+  const showUpdate = (u) => {
+    const pct = Math.round((u.progress || 0) * 100);
+    const txt = {
+      idle: `version ${u.current}`,
+      checking: 'checking GitHub…',
+      'up-to-date': `version ${u.current}: up to date`,
+      downloading: `downloading v${u.latest}… ${pct}%`,
+      ready: `v${u.latest} downloaded: installs as soon as the screensaver isn't running`,
+      installing: `installing v${u.latest}: the app restarts by itself`,
+      error: `version ${u.current}: couldn't update (${u.message})`,
+      dev: `version ${u.current} (${u.message})`,
+    }[u.state] || `version ${u.current}`;
+    $('updateStatus').textContent = txt;
+    $('checkUpdates').disabled = ['checking', 'downloading', 'installing'].includes(u.state);
+  };
+  api.getUpdateStatus().then(showUpdate);
+  api.onUpdateStatus(showUpdate);
+  $('checkUpdates').onclick = () => api.checkForUpdates().then(showUpdate);
   $('lowLatencyCanvas').onchange = (e) => set({ lowLatencyCanvas: e.target.checked });
   $('test').onclick = () => api.testSaver();
   $('showLog').onclick = () => api.openLog();
@@ -181,6 +211,7 @@
     $('skipFullscreen').checked = s.skipFullscreen;
     $('showNowPlaying').checked = s.showNowPlaying;
     $('lowLatencyCanvas').checked = !!s.lowLatencyCanvas;
+    $('autoUpdate').checked = s.autoUpdate !== false;
     document.body.classList.toggle('noPreview', !!s.previewHidden);
     $('togglePreview').textContent = s.previewHidden ? 'Show preview' : 'Hide preview';
     syncPause();

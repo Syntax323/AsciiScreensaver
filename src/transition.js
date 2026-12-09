@@ -67,7 +67,8 @@ void main(){
 
   class BoxTransition {
     /* opts: { image (data URL of the desktop, may be null), saver (AsciiSaver or null),
-     *         mainCanvas, onReveal (start the screensaver), onDone } */
+     *         mainCanvas, onReveal (start the screensaver), onDone,
+     *         keepImage (exit animation: the boxes keep the screensaver's picture as they drop away) } */
     constructor(parent, opts) {
       this.o = opts;
       const c = this.canvas = document.createElement('canvas');
@@ -270,7 +271,7 @@ void main(){
       if (!this.revealed && !this.o.holdAtOut && t >= T_OUT0) {          // start the screensaver under the boxes
         this.revealed = true;
         if (this.o.onReveal) this.o.onReveal();
-        if (!this.o.mainCanvas) { this._upload(new ImageData(new Uint8ClampedArray([0, 0, 0, 255]), 1, 1)); }
+        if (!this.o.mainCanvas && !this.o.keepImage) { this._upload(new ImageData(new Uint8ClampedArray([0, 0, 0, 255]), 1, 1)); }
       }
       if (t >= T_END) { this.finish(); return; }
       const gl = this.gl;

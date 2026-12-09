@@ -53,8 +53,8 @@
   }
   // segmented buttons
   document.querySelectorAll('.seg').forEach((seg) => {
-    seg.querySelectorAll('button[data-val]').forEach((b) => { b.onclick = () => set({ [seg.dataset.key]: ['fps', 'loadInSpeed', 'renderScale', 'rippleSpeed', 'videoSpeed', 'startSpeed'].includes(seg.dataset.key) ? +b.dataset.val
-      : seg.dataset.key === 'liveBoxes' ? b.dataset.val === 'true' : b.dataset.val }); });
+    seg.querySelectorAll('button[data-val]').forEach((b) => { b.onclick = () => set({ [seg.dataset.key]: ['fps', 'loadInSpeed', 'exitSpeed', 'renderScale', 'rippleSpeed', 'videoSpeed', 'startSpeed'].includes(seg.dataset.key) ? +b.dataset.val
+      : ['liveBoxes', 'exitAnim'].includes(seg.dataset.key) ? b.dataset.val === 'true' : b.dataset.val }); });
   });
   // sliders / inputs
   $('fontSize').oninput = (e) => set({ fontSize: +e.target.value });
@@ -130,6 +130,8 @@
     if (s.look.startSpeed === undefined) s.look = { ...s.look, startSpeed: 1 };
     if (s.look.colorMode === 'green' || s.look.colorMode === 'amber') s.look = { ...s.look, colorMode: 'color' };
     if (s.loadInSpeed === undefined) s.loadInSpeed = 1;
+    if (s.exitAnim === undefined) s.exitAnim = true;
+    if (s.exitSpeed === undefined) s.exitSpeed = 1;
     if (s.hdrGain === undefined) s.hdrGain = 1;
     if (s.hdrGamma === undefined) s.hdrGamma = 1;
     if (!local) saver.apply(s); else saver.apply({ ...s, videoUrl: urlFor(s.activeVideo) });
@@ -151,6 +153,9 @@
     $('lookBox').classList.toggle('locked', shuffle);
     $('loadInSpeedRow').classList.toggle('locked', s.loadIn === 'none' && !s.look.introVideo);
     $('hdrBox').classList.toggle('hidden', s.loadIn !== 'boxes');
+    // the exit plays the selected load-in (Fade or Boxes) backwards out to the desktop
+    $('exitAnimRow').classList.toggle('locked', s.loadIn === 'none');
+    $('exitSpeedRow').classList.toggle('locked', s.loadIn === 'none' || s.exitAnim === false);
     if (s.liveBoxes === undefined) s.liveBoxes = true;
     $('hdrSliders').classList.toggle('hidden', s.liveBoxes !== false);   // sliders only matter for the screenshot version
     $('liveHint').classList.toggle('hidden', s.liveBoxes === false);

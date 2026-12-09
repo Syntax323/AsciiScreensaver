@@ -30,10 +30,19 @@
   // the widget follows the look of whatever is on screen (shuffle switches looks too)
   if (saver) setInterval(() => { if (saver.look) nowPlaying.applySettings({ ...saver.look }); }, 1000);
 
+  // Exit animation (boxes): main asks for a picture of the screensaver as it is right now.
+  window.__exitSnapshot = async () => {
+    if (!saver) return null;
+    const c = await saver.snapshot();
+    return c ? c.toDataURL('image/jpeg', 0.92) : null;
+  };
+  let leaving = false;
+  api.onSaverExiting(() => { leaving = true; document.documentElement.style.cursor = 'default'; document.body.style.cursor = 'default'; });
+
   // Exit on keys, clicks, wheel, or real mouse movement (ignore tiny jitter).
   const started = performance.now();
   let origin = null;
-  const exit = () => { if (performance.now() - started > 800) api.exitSaver(); };
+  const exit = () => { if (!leaving && performance.now() - started > 800) api.exitSaver(); };
   window.addEventListener('keydown', exit);
   window.addEventListener('mousedown', exit);
   window.addEventListener('wheel', exit);

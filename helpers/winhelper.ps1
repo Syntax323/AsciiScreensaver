@@ -4,6 +4,7 @@
 #                                                  3 Direct3D fullscreen, 4 presentation mode)
 #   "media <id>"  -> { id, type:'media', playing, kind, title, artist, album, key, art }
 #   "unlayer <id> <hwnd>" -> { id, type:'unlayer', wasLayered, layered }  (clears WS_EX_LAYERED)
+#   "layer <id> <hwnd>"   -> { id, type:'layer', wasLayered }  (sets it again, opaque, before a fade-out)
 #                    art (base64 image) is only included when the track changes.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
@@ -26,6 +27,8 @@ public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
 public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 [DllImport("user32.dll")]
 public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+[DllImport("user32.dll")]
+public static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
 '@
 
 Add-Type -TypeDefinition @'
@@ -192,6 +195,17 @@ while ($true) {
                 }
                 $after = [AsciiSaver.Win]::GetWindowLongPtr($h, -20).ToInt64()
                 Out-Json @{ id = $id; type = 'unlayer'; wasLayered = $had; layered = (($after -band 0x80000) -ne 0) }
+            }
+            'layer' {
+                # "layer <id> <hwnd>": give WS_EX_LAYERED back, fully opaque, so the window can fade out
+                $h = [IntPtr][Int64]$parts[2]
+                $ex = [AsciiSaver.Win]::GetWindowLongPtr($h, -20).ToInt64()
+                $had = ($ex -band 0x80000) -ne 0
+                if (-not $had) {
+                    $null = [AsciiSaver.Win]::SetWindowLongPtr($h, -20, [IntPtr]([Int64]($ex -bor 0x80000)))
+                }
+                $null = [AsciiSaver.Win]::SetLayeredWindowAttributes($h, 0, 255, 0x2)   # LWA_ALPHA
+                Out-Json @{ id = $id; type = 'layer'; wasLayered = $had }
             }
             'quit' { exit 0 }
             default { Out-Json @{ id = $id; type = 'error'; message = "unknown command $cmd" } }

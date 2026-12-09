@@ -971,6 +971,27 @@ void main(){
       this.r.drawIntro({ srcRect: this.scene.srcRect(), A, B, center: [cx, cy], radius, spacing, colorMode: this.look.colorMode, gain: this.scene.gain, contrast: this.look.contrast || 1 });
       return true;
     }
+    /* A copy of what's on screen (exit animation): forces one redraw and copies it straight
+     * after drawing, while the WebGL buffer still holds it. Resolves to a canvas, or null. */
+    snapshot(timeoutMs = 600) {
+      return new Promise((ok) => {
+        const prev = this.afterFrame;
+        let done = false;
+        const finish = (c) => { if (done) return; done = true; if (this.afterFrame === hook) this.afterFrame = prev; ok(c); };
+        const hook = (drew) => {
+          if (prev) prev(drew);
+          if (!drew) return;
+          const c = document.createElement('canvas');
+          c.width = this.canvas.width; c.height = this.canvas.height;
+          c.getContext('2d').drawImage(this.canvas, 0, 0);
+          finish(c);
+        };
+        this.afterFrame = hook;
+        this.r.lastKey = null; this.r.lastIntroKey = null;   // redraw even if nothing changed
+        this.last = performance.now() - 1000 / ((this.look && this.look.fps) || 30);   // ...without waiting for the frame-rate cap
+        setTimeout(() => finish(null), timeoutMs);
+      });
+    }
     start() { if (!this.running) { this.running = true; this.last = performance.now(); requestAnimationFrame(this._loop); } }
     stop() { this.running = false; if (this.scene && this.scene.destroy) this.scene.destroy(); }
     pause(p) {

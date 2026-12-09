@@ -24,6 +24,8 @@ process.stdin.on('data', (d) => {
       lastKey = key; out(m);
     } else if (cmd === 'unlayer') {
       out({ id, type: 'unlayer', wasLayered: process.env.FAKE_FADE === '1', layered: false, hwnd: arg });
+    } else if (cmd === 'layer') {
+      out({ id, type: 'layer', wasLayered: false, hwnd: arg });
     } else if (cmd === 'resetart') { lastKey = null; out({ id, type: 'ok' }); }
     else if (cmd === 'quit') process.exit(0);
   }

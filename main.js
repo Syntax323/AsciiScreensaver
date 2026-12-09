@@ -31,6 +31,8 @@ const DEFAULTS = {
   hideWindows: true,     // minimize all windows (like Show Desktop) while the saver runs
   loadIn: 'fade',        // 'none' | 'fade' | 'boxes' (desktop snapshot breaks into boxes, glitches, reveals the saver)
   loadInSpeed: 1,        // speed of every load-in animation: 0.5 slow ... 2 very fast (fade is 1.5 s at 1)
+  exitAnim: true,        // play the load-in animation (fade / boxes) when the screensaver ends too
+  exitSpeed: 1,          // its speed, separate from the load-in: 0.5 slow ... 2 very fast
   liveBoxes: true,       // box load-in over the live desktop (false: over a screenshot)
   hdrGamma: 1,           // box load-in on HDR monitors: snapshot contrast (gamma) ...
   hdrGain: 1,            // ... and brightness, to match what the HDR desktop looked like
@@ -400,7 +402,7 @@ async function captureScreens() {
 }
 
 async function showSaver() {
-  if (saverWins.length || starting) return;
+  if (saverWins.length || starting || exiting) return;
   starting = true;
   cancelStart = false;
   notifySaverActive(true);
@@ -529,13 +531,124 @@ function restoreWindows() {
 }
 function hideSaver() {
   if (starting) { cancelStart = true; return; }
+  if (exiting) return;                                // the exit animation is already playing
+  const anim = settings.exitAnim !== false ? settings.loadIn : 'none';
+  const live = saverWins.filter(w => !w.isDestroyed());
+  // still loading in (load-in overlays up, a window not shown yet): just close
+  const loading = overlayWins.some(o => !o.isDestroyed()) || live.some(w => !w.revealed) || Date.now() - saverShownAt < 1200;
+  if (!live.length || loading || (anim !== 'fade' && anim !== 'boxes')) return closeSaverNow();
+  exiting = true;
+  stopMediaPolling();
+  for (const w of live) { w.setIgnoreMouseEvents(true); w.webContents.send('saver-exiting'); }
+  clearTimeout(exitTimer);
+  exitTimer = setTimeout(closeSaverNow, 8000);          // never get stuck on the way out
+  if (anim === 'fade') exitFade(live); else exitBoxes(live).catch(() => closeSaverNow());
+}
+function closeSaverNow() {
+  clearTimeout(exitTimer);
+  exiting = false;
   if (saverWins.length) notifySaverActive(false);
   stopMediaPolling();
-  const wins = saverWins.concat(overlayWins);
-  saverWins = []; overlayWins = [];
+  const wins = saverWins.concat(overlayWins, exitWins);
+  saverWins = []; overlayWins = []; exitWins = [];
   for (const w of wins) if (!w.isDestroyed()) w.destroy();
   restoreWindows();
 }
+
+// ------------------------------------------------------------------ exit animation
+// Plays the selected load-in (Fade or Boxes) on the way out, at its own speed.
+let exiting = false, exitTimer = null, exitWins = [], exitStarted = false;
+const exitSpeed = () => Math.max(0.25, Number(settings.exitSpeed) || 1);
+
+// Fade: the windows come back underneath while the running screensaver fades away.
+async function exitFade(wins) {
+  restoreWindows();
+  const ms = Math.round(1500 / exitSpeed());
+  // a window whose layered style was cleared after its fade-in has to get it back,
+  // or the opacity change does nothing
+  await Promise.all(wins.map(w => relayer(w)));
+  for (const w of wins) fadeOut(w, ms);
+  clearTimeout(exitTimer);
+  exitTimer = setTimeout(closeSaverNow, ms + 150);
+}
+function fadeOut(w, ms) {
+  const t0 = Date.now();
+  const iv = setInterval(() => {
+    if (w.isDestroyed()) return clearInterval(iv);
+    const k = Math.min(1, (Date.now() - t0) / ms);
+    w.setOpacity(1 - k * k * (3 - 2 * k));   // smoothstep
+    if (k >= 1) clearInterval(iv);
+  }, 16);
+}
+async function relayer(w) {
+  if (!helperSupported() || w.isDestroyed()) return;
+  const buf = w.getNativeWindowHandle();
+  const hwnd = buf.length >= 8 ? buf.readBigUInt64LE(0).toString() : String(buf.readUInt32LE(0));
+  await askHelper('layer', 600, hwnd);
+}
+
+// Boxes: a copy of the screensaver breaks into the same 12 boxes over it, glitches,
+// the screensaver closes behind them and the boxes drop away to reveal the desktop.
+// The boxes live in transparent windows above the screensaver, one per monitor.
+async function exitBoxes(wins) {
+  exitStarted = false;
+  const snap = (w) => Promise.race([
+    w.webContents.executeJavaScript('window.__exitSnapshot ? window.__exitSnapshot() : null', true),
+    new Promise(r => setTimeout(() => r(null), 900)),
+  ]).catch(() => null);
+  const shots = await Promise.all(wins.map(snap));
+  if (!exiting) return;
+  const shape = { weights: Array.from({ length: 16 }, () => 0.55 + Math.random() * 1.05),
+    chunk: Array.from({ length: 24 }, (_, i) => (i % 2 ? 2 + Math.floor(Math.random() * 4) : 3 + Math.floor(Math.random() * 6))),
+    seed: Math.random() * 100 };
+  wins.forEach((w, i) => {
+    if (w.isDestroyed()) return;
+    const b = w.displayInfo.bounds;
+    const o = new BrowserWindow({
+      x: Math.round(b.x + b.width / 2 - 50), y: Math.round(b.y + b.height / 2 - 50), width: 100, height: 100,
+      frame: false, show: false, transparent: true, hasShadow: false, thickFrame: false,
+      skipTaskbar: true, resizable: false, movable: false, focusable: false, minimizable: false,
+      alwaysOnTop: true, fullscreenable: false,
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
+    });
+    o.setAlwaysOnTop(true, 'screen-saver');
+    o.setIgnoreMouseEvents(true);
+    o.displayBounds = b;
+    o.saverOf = w;
+    o.exitInfo = { image: shots[i] || null, shape, speed: exitSpeed(), width: b.width, height: b.height };
+    o.loadFile(path.join(__dirname, 'src', 'exit.html'));
+    o.once('ready-to-show', () => placeOn(o, b));       // full size before the page lays out its boxes
+    o.on('closed', () => { exitWins = exitWins.filter(x => x !== o); });
+    exitWins.push(o);
+  });
+  clearTimeout(exitTimer);
+  exitTimer = setTimeout(() => exitGo(true), 2500);     // a slow window: start the others anyway
+}
+function exitGo(force) {
+  const live = exitWins.filter(o => !o.isDestroyed());
+  if (exitStarted) return;
+  if (!live.length) return closeSaverNow();
+  if (!force && !live.every(o => o.ready)) return;
+  exitStarted = true;
+  for (const o of live) {
+    if (!o.ready) { o.destroy(); continue; }            // never got going: its screensaver just closes with the rest
+    placeOn(o, o.displayBounds);
+    o.showInactive();
+    placeOn(o, o.displayBounds);
+    o.webContents.send('exit-go');
+  }
+  clearTimeout(exitTimer);
+  exitTimer = setTimeout(closeSaverNow, Math.round(BOX_SECONDS * 1000 / exitSpeed()) + 2500);
+}
+// Every monitor is covered by its boxes: close the screensaver behind them, bring the windows back.
+function exitCovered() {
+  if (!exitWins.every(o => o.isDestroyed() || o.covered)) return;
+  const wins = saverWins; saverWins = [];
+  for (const w of wins) if (!w.isDestroyed()) w.destroy();
+  notifySaverActive(false);
+  restoreWindows();
+}
+const BOX_SECONDS = 2;                                   // the whole box animation at speed 1 (about 1.8 s)
 
 // Poll system idle time (seconds since last keyboard/mouse input, system-wide).
 let nextTryAt = 0, checking = false;
@@ -702,7 +815,7 @@ function buildTrayMenu() {
 // ------------------------------------------------------------------ IPC
 ipcMain.handle('get-settings', () => rendererSettings());
 ipcMain.handle('set-settings', (_e, patch) => {
-  const allowed = ['enabled', 'timeoutMinutes', 'mode', 'activeVideo', 'shuffleMinutes', 'openAtLogin', 'hideWindows', 'loadInSpeed', 'liveBoxes', 'hdrGamma', 'hdrGain', 'skipFullscreen', 'showNowPlaying', 'previewHidden', 'collapsed', 'loadIn', 'animateMonitors', 'renderScale', 'lowLatencyCanvas'];
+  const allowed = ['enabled', 'timeoutMinutes', 'mode', 'activeVideo', 'shuffleMinutes', 'openAtLogin', 'hideWindows', 'loadInSpeed', 'exitAnim', 'exitSpeed', 'liveBoxes', 'hdrGamma', 'hdrGain', 'skipFullscreen', 'showNowPlaying', 'previewHidden', 'collapsed', 'loadIn', 'animateMonitors', 'renderScale', 'lowLatencyCanvas'];
   const prevKey = profileKey(settings);
   const prevLook = effectiveLook(prevKey);
   for (const k of allowed) if (k in patch) settings[k] = patch[k];
@@ -809,6 +922,15 @@ ipcMain.on('transition-ready', (e) => {
 });
 ipcMain.on('test-saver', () => setTimeout(showSaver, 300));
 ipcMain.on('exit-saver', hideSaver);
+const exitWinOf = (e) => { const o = BrowserWindow.fromWebContents(e.sender); return o && o.exitInfo ? o : null; };
+ipcMain.handle('get-exit-info', (e) => { const o = exitWinOf(e); return o ? o.exitInfo : null; });
+ipcMain.on('exit-ready', (e) => { const o = exitWinOf(e); if (!o) return; o.ready = true; exitGo(false); });
+ipcMain.on('exit-covered', (e) => { const o = exitWinOf(e); if (!o) return; o.covered = true; exitCovered(); });
+ipcMain.on('exit-done', (e) => {
+  const o = exitWinOf(e); if (!o) return;
+  o.finished = true;
+  if (exitWins.every(x => x.isDestroyed() || x.finished)) closeSaverNow();
+});
 ipcMain.on('open-videos-folder', () => { fs.mkdirSync(videoDir(), { recursive: true }); shell.openPath(videoDir()); });
 
 // ------------------------------------------------------------------ app lifecycle

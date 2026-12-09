@@ -5,8 +5,13 @@ Modes: your own videos (pre-converted to ASCII-ready clips on import), Mystify (
 Plasma, Starfield, Fire, Pipes (the old Windows 3D Pipes), and Shuffle.
 
 ## Run it
-Download the latest zip from the GitHub Releases page (built automatically on every push to `main`),
-extract it and run `ASCII Saver.exe`. It lives in the system tray; click the tray icon for settings.
+From the GitHub Releases page (built automatically on every push to `main`), either:
+- **Install:** download `ASCII-Saver-Setup-vX.Y.Z.exe` and run it. It installs for your Windows account
+  (no admin prompt) into `%LOCALAPPDATA%\Programs\ASCII Saver`, adds a Start menu entry and an
+  uninstaller in Settings > Apps, or
+- **Portable:** download the zip, extract it anywhere and run `ASCII Saver.exe`.
+
+It lives in the system tray; click the tray icon for settings.
 
 ## Updates
 The app checks this repo's latest GitHub Release 20 seconds after it starts and every 6 hours.
@@ -34,7 +39,8 @@ The built-in modes in `src/scenes/` use the same format.
 - `src/nowplaying.js` - the ASCII now-playing widget (album art + track info)
 - `helpers/winhelper.ps1` - PowerShell helper: fullscreen detection and Windows media info
 - `helpers/update.ps1` - installs a downloaded update after the app closes, then restarts it
-- `.github/workflows/release.yml` - builds the zip and publishes a GitHub Release on each push
+- `.github/workflows/release.yml` - builds the zip and the installer and publishes a GitHub Release on each push
+- `installer/installer.nsi` - the installer (NSIS)
 - `assets/` - icons; `test/` - screenshot harness, CPU benchmark, stand-in helper for non-Windows tests (not packaged)
 
 ## Build

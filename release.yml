@@ -1,0 +1,85 @@
+# Builds ASCII Saver on Windows and publishes the zip as a GitHub Release
+# on every push to main.
+#  - New version in package.json  -> new release  vX.Y.Z
+#  - Same version as last push     -> that release's files are replaced with the new build
+# Each release has the portable zip and an installer (installer/installer.nsi, built with NSIS).
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - '.gitignore'
+      - '.gitattributes'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Package
+        run: npm run pack
+
+      - name: Zip
+        id: zip
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $zip = "ASCII-Saver-win64-v$version.zip"
+          Compress-Archive -Path "dist/ASCII Saver-win32-x64" -DestinationPath $zip -CompressionLevel Optimal
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "zip=$zip"         >> $env:GITHUB_OUTPUT
+
+      - name: Installer
+        id: setup
+        shell: pwsh
+        run: |
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { choco install nsis -y --no-progress | Out-Null }
+          if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis -ErrorAction Stop).Source }
+          $version = "${{ steps.zip.outputs.version }}"
+          $exe = "ASCII-Saver-Setup-v$version.exe"
+          & $makensis /V2 "/DVERSION=$version" "/DSRCDIR=$PWD\dist\ASCII Saver-win32-x64" "/DOUTFILE=$PWD\$exe" installer\installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag   = "v${{ steps.zip.outputs.version }}"
+          $zip   = "${{ steps.zip.outputs.zip }}"
+          $exe   = "${{ steps.setup.outputs.exe }}"
+          $sha   = "${{ github.sha }}".Substring(0, 7)
+          $msg   = git log -1 --pretty=%s
+          $notes = "Built from ${sha}: ${msg}`n`n**Install:** download ``$exe`` and run it (installs for your account, no admin needed; adds a Start menu entry and an uninstaller).`n`n**Or portable:** download the zip, extract it anywhere and run ``ASCII Saver.exe``.`n`nInstalled copies update themselves from here."
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # Same version pushed again: replace the files and refresh the notes and tag.
+            git tag -f $tag
+            git push -f origin $tag
+            gh release upload $tag $zip $exe --clobber
+            gh release edit $tag --notes $notes --latest
+          } else {
+            gh release create $tag $zip $exe --title "ASCII Saver $tag" --notes $notes --target "${{ github.sha }}" --latest
+          }

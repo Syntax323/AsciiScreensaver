@@ -1,11 +1,11 @@
 {
   "name": "ascii-saver",
-  "version": "1.16.0",
+  "version": "1.16.1",
   "description": "ASCII screensaver: videos and procedural effects",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "pack": "electron-packager . \"ASCII Saver\" --platform=win32 --arch=x64 --icon=assets/icon.ico --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/releases --ignore=^/README.md --ignore=^/\\.github --asar.unpack=**/node_modules/ffmpeg-static/**"
+    "pack": "electron-packager . \"ASCII Saver\" --platform=win32 --arch=x64 --icon=assets/icon.ico --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/releases --ignore=^/README.md --ignore=^/\\.github --ignore=^/installer --asar.unpack=**/node_modules/ffmpeg-static/**"
   },
   "keywords": [],
   "author": "N",

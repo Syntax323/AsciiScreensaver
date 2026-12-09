@@ -40,6 +40,9 @@ try {
   if ($code -ge 8) { throw "copying the new files failed (robocopy code $code)" }
   $ok = $true
   Write-Log "installed $Version"
+  # installed with the setup program: keep the version shown in Settings > Apps current
+  $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ASCII Saver'
+  if ($Version -and (Test-Path $key)) { try { Set-ItemProperty -Path $key -Name DisplayVersion -Value ($Version.TrimStart('v')) } catch {} }
   try { Remove-Item -LiteralPath ([IO.Path]::GetDirectoryName($Zip)) -Recurse -Force } catch {}
 } catch {
   Write-Log ("failed: " + $_.Exception.Message)

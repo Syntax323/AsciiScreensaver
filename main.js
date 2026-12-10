@@ -50,6 +50,7 @@ const DEFAULTS = {
   profiles: {},          // per-video / per-mode look: { 'video:<file>' | 'mode:<name>': { colorMode, charset, ... } }
   openAtLogin: false,
   autoUpdate: true,      // install new GitHub releases automatically
+  pluginOptions: {},     // each plugin mode's own settings: { '<mode id>': { '<option>': value } }
 };
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
@@ -822,6 +823,7 @@ ipcMain.handle('set-settings', (_e, patch) => {
   const prevKey = profileKey(settings);
   const prevLook = effectiveLook(prevKey);
   for (const k of allowed) if (k in patch) settings[k] = patch[k];
+  if ('pluginOptions' in patch) settings.pluginOptions = cleanPluginOptions(patch.pluginOptions);
   if (!settings.profiles || typeof settings.profiles !== 'object') settings.profiles = {};
   const key = profileKey(settings);
   // a video/mode you haven't styled yet starts from the look you were just using
@@ -967,6 +969,22 @@ function listPlugins() {
   return out;
 }
 ipcMain.handle('get-plugins', () => listPlugins());
+// plugin mode settings: plain values only (the plugin itself checks ranges)
+function cleanPluginOptions(v) {
+  const out = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [id, opts] of Object.entries(v).slice(0, 100)) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id) || !opts || typeof opts !== 'object') continue;
+    const o = {};
+    for (const [k, x] of Object.entries(opts).slice(0, 24)) {
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{0,30}$/.test(k)) continue;
+      if (typeof x === 'boolean' || (typeof x === 'number' && isFinite(x))) o[k] = x;
+      else if (typeof x === 'string' && x.length <= 40) o[k] = x;
+    }
+    out[id] = o;
+  }
+  return out;
+}
 
 // ------------------------------------------------------------------ updates
 // New versions come from the GitHub Releases of the repo (the workflow publishes one per

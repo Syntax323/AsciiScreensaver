@@ -36,6 +36,7 @@
     }
   };
   makeFoldable($('videoBox'));
+  makeFoldable($('optBox'));
   makeFoldable(document.querySelector('.controls'));
   const saver = new AsciiSaver($('preview'), s);
   saver.start();
@@ -145,14 +146,83 @@
 
   let pending = null;
   async function set(patch) {
+    // a plugin mode picked for the first time starts from the look its plugin suggests
+    if (patch.mode && patch.mode !== s.mode && !(s.profiles || {})['mode:' + patch.mode]) {
+      const def = AsciiSaverAPI.scenes().find((d) => d.id === patch.mode);
+      if (def && def.look) patch = { ...def.look, ...patch };
+    }
     s = localPatch(patch);
     render(s, true);
     clearTimeout(pending);
     pending = setTimeout(async () => { s = await api.setSettings(patch); render(s); }, 60);
   }
 
+  // ---- a plugin mode's own settings (the options it declares), saved per mode
+  let optFor = null;
+  const fmt = (o, v) => (o.step >= 1 ? String(Math.round(v)) : String(Math.round(v * 1000) / 1000));
+  function renderOptions() {
+    const def = AsciiSaverAPI.scenes().find((d) => d.id === s.mode);
+    const opts = def && def.options && def.options.length ? def.options : null;
+    $('optBox').classList.toggle('hidden', !opts);
+    if (!opts) { optFor = null; return; }
+    const vals = AsciiSaverAPI.optionValues(def.id, s.pluginOptions);
+    const save = (key, v) => {
+      const all = { ...(s.pluginOptions || {}) };
+      all[def.id] = { ...vals, ...(all[def.id] || {}), [key]: v };
+      set({ pluginOptions: all });
+    };
+    if (optFor !== def.id) {                    // build the controls once per mode; afterwards only update them
+      optFor = def.id;
+      $('optHint').textContent = def.squareCells
+        ? `${def.name}. Cell size is "Character size" under // look.` : `${def.name}.`;
+      const body = $('optBody');
+      body.textContent = '';
+      for (const o of opts) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        const label = document.createElement('label');
+        label.textContent = o.label + ' ';
+        let input;
+        if (o.type === 'slider') {
+          const val = document.createElement('span');
+          val.className = 'optVal';
+          label.appendChild(val);
+          input = document.createElement('input');
+          Object.assign(input, { type: 'range', min: o.min, max: o.max, step: o.step });
+          input.oninput = () => { val.textContent = fmt(o, +input.value); save(o.key, +input.value); };
+        } else if (o.type === 'color') {
+          input = document.createElement('input');
+          input.type = 'color';
+          input.oninput = () => save(o.key, input.value);
+        } else if (o.type === 'toggle') {
+          input = document.createElement('input');
+          input.type = 'checkbox';
+          label.prepend(input);
+          input.onchange = () => save(o.key, input.checked);
+        } else {
+          input = document.createElement('select');
+          for (const [v, t] of o.choices) { const op = document.createElement('option'); op.value = v; op.textContent = t; input.appendChild(op); }
+          input.onchange = () => save(o.key, input.value);
+        }
+        input.dataset.opt = o.key;
+        row.appendChild(label);
+        if (o.type !== 'toggle') row.appendChild(input);
+        body.appendChild(row);
+      }
+      $('optReset').onclick = () => { const all = { ...(s.pluginOptions || {}) }; delete all[def.id]; set({ pluginOptions: all }); };
+    }
+    for (const o of opts) {
+      const input = $('optBody').querySelector(`[data-opt="${o.key}"]`);
+      if (!input || input === document.activeElement) continue;       // don't fight a slider being dragged
+      const v = vals[o.key];
+      if (o.type === 'toggle') input.checked = v; else input.value = v;
+      if (o.type === 'slider') { const sp = input.parentElement.querySelector('.optVal'); if (sp) sp.textContent = fmt(o, v); }
+    }
+  }
+
   function render(next, local) {
     s = next;
+    try { renderOptions(); } catch (e) { console.error('mode settings:', e); }
     if (!s.look) { s.lookKey = AsciiLook.key(s); s.look = AsciiLook.resolve(s, s.lookKey); }
     if (s.look.intro === undefined) s.look = { ...s.look, intro: 'ripple' };   // ripple is on unless turned off
     if (s.look.rippleSpeed === undefined) s.look = { ...s.look, rippleSpeed: 1 };

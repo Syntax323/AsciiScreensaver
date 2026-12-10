@@ -54,12 +54,12 @@ precision mediump float;
 uniform sampler2D uGrid, uAtlas;
 uniform float uFlip;     // 1 when uGrid is the pass-1 texture (stored bottom-up)
 uniform vec2 uGridSize, uCell, uRes;
-uniform float uRampLen, uGlyphCount, uMono, uGain, uContrast;
-uniform vec3 uTint;
+uniform float uRampLen, uGlyphCount, uMono, uGain, uContrast, uExact;
+uniform vec3 uTint, uBg;   // uBg: the color behind the characters (black unless the scene sets one)
 void main(){
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   vec2 cell = floor(p / uCell);
-  if (cell.x >= uGridSize.x || cell.y >= uGridSize.y) { gl_FragColor = vec4(0.,0.,0.,1.); return; }
+  if (cell.x >= uGridSize.x || cell.y >= uGridSize.y) { gl_FragColor = vec4(uBg, 1.); return; }
   vec2 guv = (cell + 0.5) / uGridSize;
   if (uFlip > 0.5) guv.y = 1. - guv.y;
   vec4 g = texture2D(uGrid, guv);
@@ -72,11 +72,13 @@ void main(){
   vec3 col;
   if (uMono > 0.5) {
     col = uTint * (0.3 + 0.7 * lum);
+  } else if (uExact > 0.5) {
+    col = rgb;                                   // the scene's colors as they are
   } else {
     float m = max(max(rgb.r, rgb.g), rgb.b);
     col = mix(rgb, rgb / max(m, 0.001), 0.6) * (0.35 + 0.65 * lum);
   }
-  gl_FragColor = vec4(col * a, 1.);
+  gl_FragColor = vec4(mix(uBg, col, a), 1.);
 }`;
 
   /* Intro: the paused first frame drawn at two character sizes at once. An expanding
@@ -178,7 +180,7 @@ void main(){
         return { prog, u };
       };
       this._link = link;
-      this.main = link(FS, ['uGrid', 'uAtlas', 'uFlip', 'uGridSize', 'uCell', 'uRes', 'uRampLen', 'uGlyphCount', 'uMono', 'uTint', 'uGain', 'uContrast']);
+      this.main = link(FS, ['uGrid', 'uAtlas', 'uFlip', 'uGridSize', 'uCell', 'uRes', 'uRampLen', 'uGlyphCount', 'uMono', 'uTint', 'uGain', 'uContrast', 'uExact', 'uBg']);
       this.cells = link(FS_CELLS, ['uSrc', 'uSrcRect', 'uGridSize', 'uCell']);
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -204,18 +206,24 @@ void main(){
     }
 
     configure(fontPx, charset) {
+      this._cfg = [fontPx, charset];
       const ramp = CHARSETS[charset] || CHARSETS.classic;
       const glyphs = Array.from(ramp + EXTRA_GLYPHS);
       this.rampLen = Array.from(ramp).length;
       this.extraStart = this.rampLen;
       this.extraLen = Array.from(EXTRA_GLYPHS).length;
+      // a scene's own shapes (registerScene glyphs) come after the extra characters
+      const custom = (this._custom || []).slice(0, Math.max(0, 250 - glyphs.length));
+      this.customStart = glyphs.length;
+      this.customLen = custom.length;
       const font = `bold ${fontPx}px Consolas, "Cascadia Mono", "DejaVu Sans Mono", "Courier New", monospace`;
       const m = document.createElement('canvas').getContext('2d');
       m.font = font;
       this.cellW = Math.max(3, Math.round(m.measureText('M').width));
       this.cellH = Math.max(5, Math.round(fontPx * 1.18));
+      if (this._square) this.cellW = this.cellH;          // a scene with its own shapes asked for square cells
       const atlas = document.createElement('canvas');
-      atlas.width = this.cellW * glyphs.length;
+      atlas.width = this.cellW * (glyphs.length + custom.length);
       atlas.height = this.cellH;
       const a = atlas.getContext('2d');
       a.font = font;
@@ -223,13 +231,30 @@ void main(){
       a.textAlign = 'center';
       a.textBaseline = 'middle';
       glyphs.forEach((g, i) => a.fillText(g, i * this.cellW + this.cellW / 2, this.cellH / 2 + 1));
-      this.glyphCount = glyphs.length;
+      custom.forEach((draw, i) => {
+        a.save();
+        a.beginPath(); a.rect((glyphs.length + i) * this.cellW, 0, this.cellW, this.cellH); a.clip();
+        a.translate((glyphs.length + i) * this.cellW, 0);
+        a.fillStyle = '#fff'; a.strokeStyle = '#fff';
+        try { draw(a, this.cellW, this.cellH); } catch (e) { console.error('ASCII Saver: a custom glyph failed to draw:', e && e.message); }
+        a.restore();
+      });
+      this.glyphCount = glyphs.length + custom.length;
       const gl = this.gl;
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
       this.resize();
+    }
+
+    /* A scene's own glyph shapes (or null): rebuilds the glyph atlas when they change. */
+    setCustomGlyphs(list, square) {
+      const next = list && list.length ? list : null;
+      if (next === (this._custom || null) && !!square === !!this._square) return;
+      this._custom = next;
+      this._square = !!square;
+      if (this._cfg) this.configure(...this._cfg);
     }
 
     /* Build the intro atlas: one row of ramp glyphs per font size (largest first).
@@ -365,7 +390,8 @@ void main(){
     draw(opts) {
       const gl = this.gl;
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      const key = [opts.colorMode, opts.gain, opts.contrast, opts.source ? opts.srcRect.join(',') : 'grid',
+      const bg = opts.background || null;
+      const key = [opts.colorMode, opts.gain, opts.contrast, opts.exact ? 1 : 0, bg ? bg.join(',') : '', opts.source ? opts.srcRect.join(',') : 'grid',
         this.cols, this.rows, this.cellW, this.glyphCount, this.canvas.width, this.canvas.height].join('|');
       if (opts.source && !opts.upload && key === this.lastKey) return false;
       this.lastKey = key;
@@ -411,6 +437,11 @@ void main(){
       gl.uniform3fv(u.uTint, tint || [1, 1, 1]);
       gl.uniform1f(u.uGain, opts.gain || 1);
       gl.uniform1f(u.uContrast, opts.contrast || 1);
+      gl.uniform1f(u.uExact, opts.exact ? 1 : 0);
+      // background: 0-255 RGB; in black & white it becomes the matching shade of the tint
+      let b = bg ? bg.map((v) => Math.max(0, Math.min(255, Number(v) || 0)) / 255) : [0, 0, 0];
+      if (tint) { const l = b[0] * 0.299 + b[1] * 0.587 + b[2] * 0.114; b = tint.map((t) => t * l); }
+      gl.uniform3fv(u.uBg, b);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       return true;
     }
@@ -514,8 +545,23 @@ void main(){
       if (RESERVED.has(id)) throw new Error(`the id "${id}" is reserved`);
       if (SCENES.has(id)) throw new Error(`a mode with the id "${id}" already exists`);
       if (typeof def.create !== 'function') throw new Error('create must be a function returning a scene');
+      let glyphs = null;
+      if (def.glyphs !== undefined) {
+        if (!Array.isArray(def.glyphs) || !def.glyphs.every((g) => typeof g === 'function')) throw new Error('glyphs must be a list of drawing functions');
+        if (def.glyphs.length > 64) throw new Error('at most 64 glyphs');
+        glyphs = def.glyphs.slice();
+      }
+      // a starting look for the mode (only look settings), used the first time it's picked
+      let look = null;
+      if (def.look !== undefined) {
+        if (!def.look || typeof def.look !== 'object') throw new Error('look must be an object of look settings');
+        look = {};
+        for (const [k, v] of Object.entries(def.look)) if (LOOK_KEYS.includes(k)) look[k] = v;
+      }
+      const options = def.options !== undefined ? checkOptions(def.options) : [];
       SCENES.set(id, { id, name: String(def.name || id).slice(0, 40), description: String(def.description || '').slice(0, 60),
-        create: def.create, plugin: from ? from.name : null, inShuffle: def.shuffle !== false });
+        create: def.create, plugin: from ? from.name : null, inShuffle: def.shuffle !== false, glyphs,
+        squareCells: !!(glyphs && def.squareCells), look, options });
       return true;
     } catch (e) {
       console.error(`ASCII Saver: ${where}: ${e.message}`);
@@ -523,8 +569,54 @@ void main(){
       return false;
     }
   }
+  /* Options a mode shows in Settings (its own "mode settings" section):
+   * { key, label, type: 'slider' | 'color' | 'toggle' | 'choice', default, min, max, step, choices } */
+  function checkOptions(list) {
+    if (!Array.isArray(list)) throw new Error('options must be a list');
+    if (list.length > 24) throw new Error('at most 24 options');
+    const seen = new Set();
+    return list.map((o, i) => {
+      if (!o || typeof o !== 'object') throw new Error(`option ${i + 1} is not an object`);
+      const key = String(o.key || '');
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{0,30}$/.test(key)) throw new Error(`option ${i + 1}: invalid key "${o.key}"`);
+      if (seen.has(key)) throw new Error(`option "${key}" is listed twice`);
+      seen.add(key);
+      const out = { key, label: String(o.label || key).slice(0, 40), type: o.type };
+      if (o.type === 'slider') {
+        out.min = Number(o.min); out.max = Number(o.max); out.step = Number(o.step) || (out.max - out.min) / 100;
+        if (!isFinite(out.min) || !isFinite(out.max) || out.max <= out.min) throw new Error(`option "${key}": slider needs min < max`);
+        out.default = Math.min(out.max, Math.max(out.min, Number(o.default ?? out.min)));
+      } else if (o.type === 'color') {
+        out.default = /^#[0-9a-f]{6}$/i.test(o.default || '') ? o.default.toLowerCase() : '#ffffff';
+      } else if (o.type === 'toggle') {
+        out.default = !!o.default;
+      } else if (o.type === 'choice') {
+        if (!Array.isArray(o.choices) || !o.choices.length) throw new Error(`option "${key}": choice needs choices`);
+        out.choices = o.choices.slice(0, 12).map((c) => (Array.isArray(c) ? [String(c[0]), String(c[1] ?? c[0])] : [String(c), String(c)]));
+        out.default = out.choices.some((c) => c[0] === String(o.default)) ? String(o.default) : out.choices[0][0];
+      } else throw new Error(`option "${key}": unknown type "${o.type}" (slider, color, toggle or choice)`);
+      return out;
+    });
+  }
+  /* a mode's option values: its defaults, overridden by what's saved in settings.pluginOptions[id] */
+  function optionValues(def, saved) {
+    const mine = (saved && saved[def.id]) || {}, out = {};
+    for (const o of def.options || []) {
+      let v = mine[o.key];
+      if (o.type === 'slider') { v = Number(v); if (!isFinite(v)) v = o.default; v = Math.min(o.max, Math.max(o.min, v)); }
+      else if (o.type === 'color') v = /^#[0-9a-f]{6}$/i.test(v || '') ? v.toLowerCase() : o.default;
+      else if (o.type === 'toggle') v = typeof v === 'boolean' ? v : o.default;
+      else v = o.choices.some((c) => c[0] === v) ? v : o.default;
+      out[o.key] = v;
+    }
+    return out;
+  }
+  const hexToRgb = (h) => [1, 3, 5].map((i) => parseInt(String(h).slice(i, i + 2), 16) || 0);
+
   const API = {
-    version: 1,
+    version: 3,                                     // 2: registerScene glyphs; 3: options, background, exactColor
+    optionValues: (id, saved) => { const d = SCENES.get(id); return d ? optionValues(d, saved) : {}; },
+    hexToRgb,
     registerScene,
     DrawnScene, DirectScene, rand,
     scenes: () => [...SCENES.values()],
@@ -595,6 +687,14 @@ void main(){
         this._newScene(sizeChanged);
         return;
       }
+      // a plugin mode's own settings changed: hand them to the running scene
+      if (this.scene && this.scene.options && JSON.stringify(old.pluginOptions || {}) !== JSON.stringify(s.pluginOptions || {})) {
+        const def = SCENES.get(this.currentMode);
+        if (def) {
+          this.scene.options = optionValues(def, s.pluginOptions);
+          if (this.scene.optionsChanged) try { this.scene.optionsChanged(); } catch (e) { console.error(e); }
+        }
+      }
       // same scene: pick up look changes (in shuffle, the mode on screen keeps its own look)
       const prevFit = this.look.videoFit, prevIntro = this.look.intro, prevStart = this.look.introVideo;
       if (this.scene && this.scene.setRate) this.scene.setRate(this._rate(true));   // speed changes apply live
@@ -659,6 +759,7 @@ void main(){
       const isVideo = this.currentMode === 'video';
       const wantIntro = isVideo && this.look.intro !== 'off';
       if (isVideo) {
+        this.r.setCustomGlyphs(null);
         this.scene = new VideoScene(this.settings.videoUrl, 'cover', wantIntro, true, this.look.videoSpeed);
         this.scene.setup(this.r);
       } else this.scene = this._makeProcedural(this.currentMode);
@@ -681,7 +782,9 @@ void main(){
     _makeProcedural(id) {
       const def = SCENES.get(id) || SCENES.get('mystify') || SCENES.values().next().value;
       try {
+        this.r.setCustomGlyphs(def.glyphs, def.squareCells);   // before setup: the scene can read customStart
         const sc = def.create();
+        sc.options = optionValues(def, this.settings.pluginOptions);   // the mode's settings, before setup
         sc.setup(this.r);
         sc.__plugin = def.plugin;
         return sc;
@@ -873,6 +976,8 @@ void main(){
       this.r.draw({
         colorMode: this.look.colorMode,
         gain: this.scene.gain,
+        background: this.scene.background || null,       // a scene can set the color behind its characters
+        exact: !!this.scene.exactColor,                  // ...and ask for its colors exactly as given
         contrast: this.currentMode === 'video' ? (this.look.contrast || 1) : 1,
         source,
         srcRect: source ? this.scene.srcRect() : null,

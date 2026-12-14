@@ -13,6 +13,9 @@ From the GitHub Releases page (built automatically on every push to `main`), eit
 
 It lives in the system tray; click the tray icon for settings.
 
+**macOS:** the releases also have `mac-arm64` (Apple Silicon) and `mac-x64` (Intel) zips. See
+[mac/README.md](mac/README.md) for installing and what works differently there.
+
 ## Updates
 The app checks this repo's latest GitHub Release 20 seconds after it starts and every 6 hours.
 When there's a newer version it downloads the zip (checked against GitHub's SHA-256), waits until
@@ -41,6 +44,7 @@ The built-in modes in `src/scenes/` use the same format.
 - `helpers/update.ps1` - installs a downloaded update after the app closes, then restarts it
 - `.github/workflows/release.yml` - builds the zip and the installer and publishes a GitHub Release on each push
 - `installer/installer.nsi` - the installer (NSIS)
+- `mac/` - the macOS build script, its Info.plist additions and Mac instructions
 - `assets/` - icons; `test/` - screenshot harness, CPU benchmark, stand-in helper for non-Windows tests (not packaged)
 
 ## Build

@@ -91,7 +91,9 @@
       installing: `installing v${u.latest}: the app restarts by itself`,
       error: `version ${u.current}: couldn't update (${u.message})`,
       dev: `version ${u.current} (${u.message})`,
+      available: `version ${u.current}: v${u.latest} is out, download it from GitHub`,
     }[u.state] || `version ${u.current}`;
+    $('checkUpdates').textContent = u.state === 'available' ? 'Open download page' : 'Check for updates';
     $('updateStatus').textContent = txt;
     $('checkUpdates').disabled = ['checking', 'downloading', 'installing'].includes(u.state);
   };
@@ -258,7 +260,12 @@
     $('exitAnimRow').classList.toggle('locked', s.loadIn === 'none');
     $('exitSpeedRow').classList.toggle('locked', s.loadIn === 'none' || s.exitAnim === false);
     if (s.liveBoxes === undefined) s.liveBoxes = true;
-    $('hdrSliders').classList.toggle('hidden', s.liveBoxes !== false);   // sliders only matter for the screenshot version
+    $('hdrSliders').classList.toggle('hidden', s.liveBoxes !== false || s.platform === 'darwin');   // sliders only matter for the screenshot version
+    if (s.platform === 'darwin') {
+      // macOS: these use Windows features, so they're left out there
+      for (const id of ['skipFullscreen', 'hideWindows', 'showNowPlaying']) $(id).closest('.row').classList.add('hidden');
+      $('liveHint').textContent = 'On macOS the boxes show your desktop only once ASCII Saver is allowed to record the screen (System Settings > Privacy & Security > Screen Recording); otherwise they start from black.';
+    }
     $('liveHint').classList.toggle('hidden', s.liveBoxes === false);
     $('hdrGain').value = s.hdrGain; $('hdrGainVal').textContent = (+s.hdrGain).toFixed(2);
     $('hdrGamma').value = s.hdrGamma; $('hdrGammaVal').textContent = (+s.hdrGamma).toFixed(2);

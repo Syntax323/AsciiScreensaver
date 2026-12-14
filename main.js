@@ -1,5 +1,6 @@
 // ASCII Saver - main process: tray icon, settings, idle timer, fullscreen windows.
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, screen, powerMonitor, nativeImage, shell, desktopCapturer, net } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, screen, powerMonitor, nativeImage, shell, desktopCapturer, net, systemPreferences } = require('electron');
+const MAC = process.platform === 'darwin';
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -141,6 +142,7 @@ function rendererSettings() {
   const active = settings.videos.find(v => v.file === settings.activeVideo && v.status === 'ready');
   return {
     ...settings,
+    platform: process.platform,                         // the settings page hides Windows-only options elsewhere
     look: effectiveLook(profileKey(settings)),
     lookKey: profileKey(settings),
     videoUrl: active ? pathToFileURL(active.file).href : null,
@@ -332,7 +334,7 @@ function createOverlay(d, sourceId, saverWin) {
     x: Math.round(b.x + b.width / 2 - 50), y: Math.round(b.y + b.height / 2 - 50), width: 100, height: 100,
     frame: false, show: false, transparent: true, hasShadow: false, thickFrame: false,
     skipTaskbar: true, resizable: false, movable: false, focusable: false, minimizable: false,
-    alwaysOnTop: true, fullscreenable: false,
+    alwaysOnTop: true, fullscreenable: false, ...(MAC ? { enableLargerThanScreen: true } : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
   o.setAlwaysOnTop(true, 'screen-saver');
@@ -404,20 +406,27 @@ async function captureScreens() {
   return out;
 }
 
+// The box load-in's desktop pictures. On macOS this needs the Screen Recording permission:
+// without it the boxes start from black instead of asking for it every time.
+function canCapture() {
+  if (!MAC) return true;
+  try { return systemPreferences.getMediaAccessStatus('screen') === 'granted'; } catch { return false; }
+}
+
 async function showSaver() {
   if (saverWins.length || starting || exiting) return;
   starting = true;
   cancelStart = false;
   notifySaverActive(true);
   const boxes = settings.loadIn === 'boxes';
-  const live = boxes && settings.liveBoxes !== false;
+  const live = boxes && settings.liveBoxes !== false && canCapture();
   overlayLog = [];
   overlaysStarted = false;
   clearTimeout(handOverTimer);
   overlayShape = { weights: Array.from({ length: 16 }, () => 0.55 + Math.random() * 1.05),
     chunk: Array.from({ length: 24 }, (_, i) => (i % 2 ? 2 + Math.floor(Math.random() * 4) : 3 + Math.floor(Math.random() * 6))),
     seed: Math.random() * 100 };
-  const shots = boxes && !live ? await captureScreens() : {};
+  const shots = boxes && !live && canCapture() ? await captureScreens() : {};
   const sources = live ? await screenSources() : {};
   // With the box load-in the windows are minimized afterwards, hidden behind the snapshot.
   if (!boxes && settings.hideWindows && process.platform === 'win32') {
@@ -445,7 +454,7 @@ async function showSaver() {
       x: Math.round(b.x + b.width / 2 - 50), y: Math.round(b.y + b.height / 2 - 50), width: 100, height: 100,
       frame: false, show: false, backgroundColor: '#000000', hasShadow: false, thickFrame: false,
       skipTaskbar: true, resizable: false, movable: false, focusable: true, minimizable: false,
-      alwaysOnTop: true, fullscreenable: false,
+      alwaysOnTop: true, fullscreenable: false, ...(MAC ? { enableLargerThanScreen: true } : {}),
       ...(fadeMs ? { opacity: 0 } : {}),   // no opacity at all without a fade: keeps the window non-layered
       webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
     });
@@ -611,7 +620,7 @@ async function exitBoxes(wins) {
       x: Math.round(b.x + b.width / 2 - 50), y: Math.round(b.y + b.height / 2 - 50), width: 100, height: 100,
       frame: false, show: false, transparent: true, hasShadow: false, thickFrame: false,
       skipTaskbar: true, resizable: false, movable: false, focusable: false, minimizable: false,
-      alwaysOnTop: true, fullscreenable: false,
+      alwaysOnTop: true, fullscreenable: false, ...(MAC ? { enableLargerThanScreen: true } : {}),
       webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
     });
     o.setAlwaysOnTop(true, 'screen-saver');
@@ -840,7 +849,7 @@ ipcMain.handle('set-settings', (_e, patch) => {
     settings.enabled = settings.timeoutMinutes > 0;
     if (settings.timeoutMinutes > 0) settings.lastTimeout = settings.timeoutMinutes;
   }
-  if ('openAtLogin' in patch && process.platform === 'win32') {
+  if ('openAtLogin' in patch && (process.platform === 'win32' || MAC)) {
     app.setLoginItemSettings({ openAtLogin: !!settings.openAtLogin, args: ['--hidden'] });
   }
   saveSettings();
@@ -904,7 +913,7 @@ ipcMain.on('overlay-out', (e, layout) => {
 });
 ipcMain.handle('overlay-snapshot', async (e) => {      // live capture failed: use a screenshot instead
   const o = overlayOf(e);
-  if (!o) return null;
+  if (!o || !canCapture()) return null;
   return captureOne(o.displayId);
 });
 ipcMain.on('open-log', () => {
@@ -992,6 +1001,7 @@ function cleanPluginOptions(v) {
 // isn't running: a small PowerShell script waits for the app to close, copies the new files
 // over this install and starts it again.
 const UPDATE_REPO = 'Syntax323/AsciiScreensaver';
+const RELEASES_PAGE = `https://github.com/${UPDATE_REPO}/releases/latest`;
 const UPDATE_API = process.env.ASCII_SAVER_UPDATE_API || `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
 const UPDATE_TEST = !!process.env.ASCII_SAVER_UPDATE_TEST;    // tests: allow unpackaged, don't really install
 const APP_VERSION = (() => { try { return require('./package.json').version; } catch { return app.getVersion(); } })();
@@ -1008,7 +1018,7 @@ function setUpdate(patch) {
   update = { ...update, ...patch };
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('update-status', update);
   if (patch.state && tray) buildTrayMenu();
-  if (patch.state && ['up-to-date', 'ready', 'error', 'installing'].includes(patch.state)) {
+  if (patch.state && ['up-to-date', 'ready', 'error', 'installing', 'available'].includes(patch.state)) {
     try { appendLog(`${new Date().toISOString()} update: ${patch.state}${update.latest ? ' (latest ' + update.latest + ')' : ''}${update.message ? ': ' + update.message : ''}`); } catch {}
   }
 }
@@ -1017,6 +1027,7 @@ function updateMenuLabel() {
     case 'checking': return 'Checking for updates…';
     case 'downloading': return `Downloading v${update.latest}… ${Math.round(update.progress * 100)}%`;
     case 'ready': return `Update v${update.latest} ready (installs when the screensaver isn't running)`;
+    case 'available': return `Download v${update.latest} from GitHub…`;
     case 'installing': return 'Installing update…';
     default: return 'Check for updates';
   }
@@ -1024,6 +1035,7 @@ function updateMenuLabel() {
 async function checkForUpdates(manual) {
   if (['checking', 'downloading', 'installing'].includes(update.state)) return update;
   if (update.state === 'ready') { installWhenIdle(); return update; }
+  if (update.state === 'available' && manual) { shell.openExternal(RELEASES_PAGE); return update; }
   if (!app.isPackaged && !UPDATE_TEST) { setUpdate({ state: 'dev', message: 'running from source: updates only apply to the built app' }); return update; }
   setUpdate({ state: 'checking', message: '' });
   try {
@@ -1034,6 +1046,10 @@ async function checkForUpdates(manual) {
     const latest = String(rel.tag_name || '').replace(/^v/i, '');
     if (!latest) throw new Error('the latest release has no version tag');
     if (cmpVersion(latest, update.current) <= 0) { setUpdate({ state: 'up-to-date', latest, checkedAt: Date.now() }); return update; }
+    if (process.platform !== 'win32' && !UPDATE_TEST) {   // macOS: no self-install, point to the download
+      setUpdate({ state: 'available', latest, checkedAt: Date.now() });
+      return update;
+    }
     const asset = (rel.assets || []).find(a => /^ASCII-Saver-win64-v.*\.zip$/i.test(a.name));
     if (!asset) throw new Error(`release v${latest} has no zip to download`);
     setUpdate({ state: 'downloading', latest, progress: 0, checkedAt: Date.now() });
@@ -1176,7 +1192,10 @@ app.whenReady().then(() => {
   loadSettings();
   saveSettings();
 
-  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png')));
+  if (MAC && app.dock) app.dock.hide();               // a menu-bar app: no Dock icon
+  let trayImg = nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png'));
+  if (MAC) trayImg = trayImg.resize({ height: 18 });   // menu bar size
+  tray = new Tray(trayImg);
   tray.on('click', openSettings);
   buildTrayMenu();
 

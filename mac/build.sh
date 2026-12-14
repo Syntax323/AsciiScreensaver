@@ -11,6 +11,8 @@ case "$ARCH" in arm64|x64) ;; *) echo "arch must be arm64 or x64" >&2; exit 1 ;;
 VERSION="$(node -p "require('./package.json').version")"
 
 # ffmpeg (video conversion) is a separate program per chip: fetch the one for this build
+# (its installer skips the download when one is already there, so remove the current one first)
+rm -f node_modules/ffmpeg-static/ffmpeg
 npm_config_arch="$ARCH" npm_config_platform=darwin npm rebuild ffmpeg-static
 want=$([ "$ARCH" = arm64 ] && echo arm64 || echo x86_64)
 file node_modules/ffmpeg-static/ffmpeg | grep -q "$want" || { echo "ffmpeg is not $want:"; file node_modules/ffmpeg-static/ffmpeg; exit 1; }
